@@ -1,0 +1,109 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "salesagent"
+version = "0.1.0"
+description = "AI Sales Agent core engine (modular monolith)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.4",
+    "tzdata>=2024.1; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "import-linter>=2.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
+packages = ["salesagent"]
+
+[tool.importlinter]
+root_package = "salesagent"
+include_external_packages = false
+
+# Higher layers may import lower layers, never the reverse. Siblings ("|") are independent.
+[[tool.importlinter.contracts]]
+name = "Module layering"
+type = "layers"
+layers = [
+    "salesagent.api | salesagent.worker",
+    "salesagent.conversation_flow",
+    "salesagent.dispatcher",
+    "salesagent.adapters",
+    "salesagent.agent_runtime | salesagent.handover_tasks | salesagent.contact_policy",
+    "salesagent.lead_core | salesagent.knowledge | salesagent.llm_gateway",
+    "salesagent.ingestion | salesagent.scheduler",
+    "salesagent.outbox_queue",
+    "salesagent.audit | salesagent.observability",
+    "salesagent.persistence",
+    "salesagent.config",
+]
+
+# Outbound rule: only the dispatcher (and the composition root) may reach channel adapters,
+# so nothing can send without an ApprovedAction from the policy engine.
+[[tool.importlinter.contracts]]
+name = "Only the dispatcher imports adapters"
+type = "forbidden"
+source_modules = [
+    "salesagent.api",
+    "salesagent.worker",
+    "salesagent.conversation_flow",
+    "salesagent.agent_runtime",
+    "salesagent.handover_tasks",
+    "salesagent.contact_policy",
+    "salesagent.lead_core",
+    "salesagent.knowledge",
+    "salesagent.llm_gateway",
+    "salesagent.ingestion",
+    "salesagent.scheduler",
+    "salesagent.outbox_queue",
+    "salesagent.audit",
+    "salesagent.observability",
+    "salesagent.persistence",
+    "salesagent.config",
+]
+forbidden_modules = ["salesagent.adapters"]
+
+# Persist first, act later: ingestion never reaches providers, the agent or the LLM.
+[[tool.importlinter.contracts]]
+name = "Ingestion never calls providers inline"
+type = "forbidden"
+source_modules = ["salesagent.ingestion"]
+forbidden_modules = [
+    "salesagent.adapters",
+    "salesagent.dispatcher",
+    "salesagent.llm_gateway",
+    "salesagent.agent_runtime",
+    "salesagent.conversation_flow",
+]

@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.import_linter_cache/
+*.egg-info/
+build/
+dist/
+
+# Local configuration and data (never commit secrets or local databases)
+.env
+.env.*
+!.env.example
+backend/data/
+*.db
+*.sqlite3
+
+node_modules/
+.next/
