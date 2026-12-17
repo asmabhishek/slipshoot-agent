@@ -12,13 +12,13 @@ dependencies = [
     "uvicorn>=0.30",
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
+    "httpx>=0.27",
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
-    "httpx>=0.27",
     "ruff>=0.6",
     "mypy>=1.11",
     "import-linter>=2.0",
@@ -40,7 +40,9 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP", "B", "S", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]
+# User-facing wording (Hindi, Hinglish) reads better on one line per template.
+"src/salesagent/agent_runtime/replies.py" = ["E501"]
 
 [tool.mypy]
 strict = true
@@ -62,7 +64,7 @@ layers = [
     "salesagent.dispatcher",
     "salesagent.adapters",
     "salesagent.agent_runtime | salesagent.handover_tasks | salesagent.contact_policy",
-    "salesagent.lead_core | salesagent.knowledge | salesagent.llm_gateway",
+    "salesagent.lead_core | salesagent.knowledge | salesagent.llm_gateway | salesagent.orders",
     "salesagent.ingestion | salesagent.scheduler",
     "salesagent.outbox_queue",
     "salesagent.audit | salesagent.observability",
@@ -85,6 +87,7 @@ source_modules = [
     "salesagent.lead_core",
     "salesagent.knowledge",
     "salesagent.llm_gateway",
+    "salesagent.orders",
     "salesagent.ingestion",
     "salesagent.scheduler",
     "salesagent.outbox_queue",

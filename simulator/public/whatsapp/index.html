@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WhatsApp Business Simulator</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/whatsapp/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p><a href="/">&larr; All channels</a></p>
+      <p class="eyebrow">CHANNEL SIMULATOR / LOCAL ONLY</p>
+      <h1>WhatsApp Business</h1>
+      <p>Send test enquiries, inspect API replies, and replay signed webhooks. No real messages are sent.</p>
+    </header>
+    <p id="notice" role="status" aria-live="polite">Loading simulator...</p>
+    <div class="columns">
+      <section>
+        <h2>Business configuration</h2>
+        <form id="config">
+          <label>Business account ID <input name="accountId" inputmode="numeric" required></label>
+          <label>Phone number ID <input name="phoneNumberId" inputmode="numeric" required></label>
+          <label>Business display number <input name="displayNumber" type="tel" required></label>
+          <label>Local webhook URL <input name="webhook" type="url" placeholder="http://127.0.0.1:8000/..."></label>
+          <label>Test app secret <input name="appSecret" type="password" placeholder="Keep current" autocomplete="new-password"></label>
+          <label>Test access token <input name="accessToken" type="password" placeholder="Keep current" autocomplete="new-password"></label>
+          <label>Test verify token <input name="verifyToken" type="password" placeholder="Keep current" autocomplete="new-password"></label>
+          <label>Approved templates (name/language) <input name="templates" placeholder="hello_world/en_US"></label>
+          <label>Webhook delay (ms) <input name="delayMs" type="number" min="0" max="10000" required></label>
+          <label>Send API fault
+            <select name="failure">
+              <option value="0">None</option><option value="429">429 Rate limit</option><option value="503">503 Unavailable</option>
+            </select>
+          </label>
+          <label>Automatic delivery updates
+            <select name="autoStatus">
+              <option value="0">Off (emit statuses manually)</option><option value="1">On (sent, delivered, read)</option>
+            </select>
+          </label>
+          <div class="actions">
+            <button type="submit">Save settings</button>
+            <button type="button" id="verify">Verify saved callback</button>
+          </div>
+        </form>
+        <p>Send API: <code id="endpoint"></code></p>
+      </section>
+      <section>
+        <h2>Send a prospect enquiry</h2>
+        <form id="inbound">
+          <label>Prospect name <input name="name" value="Test Prospect" required></label>
+          <label>Prospect phone <input name="from" type="tel" value="12025550123" required></label>
+          <label>Message type <select name="type"><option value="text">Text</option><option value="image">Image reference</option></select></label>
+          <label>Message text or image media ID <textarea name="content" rows="3" required>I'd like a quote.</textarea></label>
+          <label>Meta ad ID (optional) <input name="adId" inputmode="numeric"></label>
+          <label>Message age (hours) <input name="ageHours" type="number" min="0" max="168" value="0" required></label>
+          <button type="submit">Send enquiry</button>
+        </form>
+        <h2>Outbound status</h2>
+        <form id="status">
+          <label>Outbound message <select name="id" required></select></label>
+          <label>Status <select name="status"><option>sent</option><option>delivered</option><option>read</option><option>failed</option></select></label>
+          <button type="submit">Emit status webhook</button>
+        </form>
+      </section>
+    </div>
+    <section class="history">
+      <h2>Conversations</h2>
+      <p>Messages as the prospect would see them. Outbound status updates as you emit status webhooks.</p>
+      <div id="chats" class="chat"></div>
+    </section>
+    <section class="history">
+      <div class="actions">
+        <h2>Webhook history</h2>
+        <button type="button" id="refresh">Refresh history and outbound</button>
+      </div>
+      <p>Replay any event to resend the same payload or to deliver older events after newer ones.</p>
+      <div id="events"></div>
+    </section>
+  </main>
+</body>
+</html>

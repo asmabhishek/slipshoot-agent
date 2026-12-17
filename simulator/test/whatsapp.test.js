@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { createSimulator } from "../dist/server.js";
+import { createProviders } from "../dist/providers/registry.js";
+
+const phone = "12025550123";
+const token = "Bearer sim-access-token";
+const sendPath = "/v23.0/100000000000002/messages";
+const prospect = { from: phone, name: "Test Prospect", content: "Test enquiry", type: "text", ageHours: 0, adId: "" };
+
+async function start(t, server) {
+  await new Promise((resolve, reject) => {
+    server.once("error", reject).listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function fixture(t) {
+  const url = await start(t, createSimulator());
+  const request = (path, data, headers) => fetch(`${url}${path}`, data === undefined ? { headers } : {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(data),
+  });
+  const control = (action, data) => request(`/sim/whatsapp/${action}`, data);
+  const state = async () => (await control("state")).json();
+  const configure = async (changes) => control("config", { ...(await state()).config,
+    appSecret: "", accessToken: "", verifyToken: "", ...changes });
+  const send = (body, authorization = token) => request(sendPath,
+    { messaging_product: "whatsapp", to: phone, ...body }, { Authorization: authorization });
+  return { url, request, control, state, configure, send };
+}
+
+function eventValue(payload) {
+  assert.equal(payload.object, "whatsapp_business_account");
+  assert.equal(payload.entry[0].id, "100000000000001");
+  const change = payload.entry[0].changes[0];
+  assert.equal(change.field, "messages");
+  assert.equal(change.value.metadata.phone_number_id, "100000000000002");
+  return change.value;
+}
+
+test("verifies a local callback, signs inbound ad referrals, and replays the exact bytes", async (t) => {
+  const messages = [];
+  const callback = await start(t, createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (req.method === "GET") {
+      if (url.searchParams.get("hub.mode") === "subscribe" &&
+          url.searchParams.get("hub.verify_token") === "test-verify") {
+        res.end(url.searchParams.get("hub.challenge"));
+      } else res.writeHead(403).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    messages.push({ raw: Buffer.concat(chunks), signature: req.headers["x-hub-signature-256"] });
+    res.writeHead(204).end();
+  }));
+  const { configure, control, send, state } = await fixture(t);
+  assert.equal((await configure({ webhook: `${callback}/hooks`, appSecret: "test-secret", verifyToken: "test-verify" })).status, 200);
+  assert.deepEqual(await (await control("verify", {})).json(), { verified: true });
+
+  const event = await (await control("inbound", { ...prospect, adId: "12345", content: "Price? नमस्ते" })).json();
+  assert.equal(event.delivery.ok, true);
+  assert.equal((await (await control("replay", { id: event.id })).json()).delivery.ok, true);
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[0], messages[1]);
+  const { raw, signature } = messages[0];
+  assert.equal(signature, `sha256=${createHmac("sha256", "test-secret").update(raw).digest("hex")}`);
+  const value = eventValue(JSON.parse(raw.toString()));
+  const message = value.messages[0];
+  assert.equal(value.contacts[0].wa_id, phone);
+  assert.match(message.id, /^wamid\./);
+  assert.equal(message.text.body, "Price? नमस्ते");
+  assert.equal(message.referral.source_id, "12345");
+  assert.equal(message.referral.source_type, "ad");
+  assert.deepEqual(await (await send({ status: "read", message_id: message.id })).json(), { success: true });
+  assert.deepEqual((await state()).readInboundIds, [message.id]);
+});
+
+test("gates text on a 24-hour window and accepts only configured template languages", async (t) => {
+  const { control, send } = await fixture(t);
+  const text = { type: "text", text: { body: "Test reply" } };
+  const wrongToken = await send(text, "Bearer wrong");
+  assert.equal(wrongToken.status, 401);
+  assert.equal((await wrongToken.json()).error.code, 190);
+
+  const expired = await (await control("inbound", { ...prospect, ageHours: 24 })).json();
+  assert.equal(expired.delivery.ok, false);
+  const blocked = await send(text);
+  assert.equal(blocked.status, 400);
+  assert.equal((await blocked.json()).error.code, 131047);
+  const template = { type: "template", template: { name: "hello_world", language: { code: "en_US" } } };
+  const missing = await send({ ...template, template: { ...template.template, language: { code: "hi" } } });
+  assert.equal((await missing.json()).error.code, 132001);
+  const approved = await (await send(template)).json();
+  assert.equal(approved.messages[0].message_status, "accepted");
+
+  const image = await (await control("inbound", { ...prospect, type: "image", content: "test-media" })).json();
+  assert.equal(eventValue(JSON.parse(image.body)).messages[0].image.id, "test-media");
+  await control("replay", { id: expired.id });
+  const sent = await send(text);
+  assert.equal(sent.status, 200);
+  const payload = await sent.json();
+  assert.deepEqual(payload.contacts, [{ input: phone, wa_id: phone }]);
+  assert.match(payload.messages[0].id, /^wamid\./);
+});
+
+test("emits independently ordered statuses and returns injected send errors without accepting messages", async (t) => {
+  const { control, configure, send, state } = await fixture(t);
+  const template = { type: "template", template: { name: "hello_world", language: { code: "en_US" } } };
+  const sent = await (await send(template)).json();
+  const id = sent.messages[0].id;
+  for (const status of ["read", "delivered", "failed"]) {
+    const event = await (await control("status", { id, status })).json();
+    const entry = eventValue(JSON.parse(event.body)).statuses[0];
+    assert.equal(entry.id, id);
+    assert.equal(entry.status, status);
+    assert.equal(entry.recipient_id, phone);
+    if (status === "failed") assert.equal(entry.errors[0].code, 131026);
+  }
+  for (const [status, code] of [[429, 130429], [503, 2]]) {
+    assert.equal((await configure({ failure: status })).status, 200);
+    const injected = await send(template);
+    assert.equal(injected.status, status);
+    assert.equal((await injected.json()).error.code, code);
+  }
+  assert.equal((await state()).sent.length, 1);
+});
+
+test("lists registered channels, serves their UIs, and threads messages per prospect", async (t) => {
+  const { url, control, request, send, state } = await fixture(t);
+  assert.deepEqual(await (await request("/sim/providers")).json(), [{ id: "whatsapp", name: "WhatsApp Business",
+    description: "Cloud API messages endpoint, signed webhooks, templates and the 24-hour window.", ui: "/whatsapp/" }]);
+  for (const path of ["/", "/launcher.js", "/style.css", "/whatsapp/", "/whatsapp/app.js"]) {
+    assert.equal((await fetch(`${url}${path}`)).status, 200, path);
+  }
+  assert.equal((await request("/sim/unknown/state")).status, 404);
+
+  const inbound = await (await control("inbound", { ...prospect, adId: "777" })).json();
+  const inboundId = JSON.parse(inbound.body).entry[0].changes[0].value.messages[0].id;
+  const reply = (await (await send({ type: "text", text: { body: "Hello" } })).json()).messages[0].id;
+  await control("status", { id: reply, status: "delivered" });
+  const [thread] = (await state()).conversations;
+  assert.equal(thread.contact, phone);
+  assert.equal(thread.windowOpen, true);
+  assert.deepEqual(thread.messages.map(({ id, direction, status }) => [id, direction, status]),
+    [[inboundId, "inbound", "received"], [reply, "outbound", "delivered"]]);
+});
+
+test("starts from environment defaults and can send statuses automatically", async (t) => {
+  const received = [];
+  const callback = await start(t, createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(200).end();
+  }));
+  const url = await start(t, createSimulator(createProviders({
+    SIM_WEBHOOK_URL: `${callback}/hooks`, SIM_APP_SECRET: "env-secret", SIM_ACCESS_TOKEN: "env-token", SIM_AUTO_STATUS: "1",
+  })));
+  const settings = (await (await fetch(`${url}/sim/whatsapp/state`)).json()).config;
+  assert.equal(settings.webhook, `${callback}/hooks`);
+  assert.equal(settings.autoStatus, 1);
+  assert.equal(settings.appSecret, undefined);
+
+  await fetch(`${url}/sim/whatsapp/inbound`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(prospect) });
+  const reply = await fetch(`${url}${sendPath}`, { method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer env-token" },
+    body: JSON.stringify({ messaging_product: "whatsapp", to: phone, type: "text", text: { body: "Hello" } }) });
+  assert.equal(reply.status, 200);
+  for (let i = 0; i < 50 && received.length < 4; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  const statuses = received.flatMap((payload) => eventValue(payload).statuses ?? []).map(({ status }) => status);
+  assert.deepEqual(statuses, ["sent", "delivered", "read"]);
+});
+
+test("refuses external callbacks, does not follow redirects, and blocks cross-origin controls", async (t) => {
+  const { configure, control, request } = await fixture(t);
+  assert.equal((await configure({ webhook: "https://example.com/test" })).status, 400);
+  assert.equal((await request("/sim/whatsapp/state", undefined, { Origin: "https://example.com" })).status, 403);
+  let followed = false;
+  const callback = await start(t, createServer((req, res) => {
+    if (req.url.startsWith("/redirect")) res.writeHead(307, { Location: "/followed" }).end();
+    else {
+      followed = true;
+      res.writeHead(200).end();
+    }
+  }));
+  assert.equal((await configure({ webhook: `${callback}/redirect` })).status, 200);
+  assert.equal((await control("verify", {})).status, 502);
+  assert.deepEqual((await (await control("inbound", prospect)).json()).delivery,
+    { ok: false, detail: "Callback returned HTTP 307." });
+  assert.equal(followed, false);
+});

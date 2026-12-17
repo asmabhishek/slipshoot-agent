@@ -1,0 +1,354 @@
+"""Reply wording in English, Hindi (Devanagari) and Hinglish.
+
+Every fact comes from the approved catalogue, and product answers cite the product reference.
+"""
+
+from __future__ import annotations
+
+from salesagent.knowledge import Catalogue, Product, Variant
+from salesagent.llm_gateway import Field, Language, Topic
+from salesagent.orders import Line, Order, Totals, totals
+
+
+def inr(amount: int) -> str:
+    """Indian digit grouping: 1,23,456."""
+    digits = str(abs(amount))
+    if len(digits) > 3:
+        head, tail = digits[:-3], digits[-3:]
+        groups: list[str] = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        digits = ",".join([*groups, tail])
+    return f"₹{digits}"
+
+
+def _pick(lang: Language, en: str, hi: str, hinglish: str) -> str:
+    return {"en": en, "hi": hi, "hinglish": hinglish}[lang]
+
+
+class Replies:
+    def __init__(self, catalogue: Catalogue) -> None:
+        self._c = catalogue
+
+    def _pname(self, product: Product, lang: Language) -> str:
+        return product.name_hi if lang == "hi" else product.name
+
+    def _line_name(self, line: Line, lang: Language) -> str:
+        product = self._c.get(line.product_id)
+        name = self._pname(product, lang) if product else line.name
+        multi = product is not None and len(product.variants) > 1
+        return f"{name} ({line.variant_label})" if multi else name
+
+    def _variant_text(self, product: Product, variant: Variant, lang: Language) -> str:
+        name = self._pname(product, lang)
+        return f"{name} ({variant.label})" if len(product.variants) > 1 else name
+
+    def intro(self, lang: Language) -> str:
+        b = self._c.business_name
+        return _pick(
+            lang,
+            f"Hello! I'm the AI assistant of {b}. I can help you choose home decor and place "
+            "an order.",
+            f"नमस्ते! मैं {b} का AI असिस्टेंट हूँ और घर की सजावट का सामान चुनने व ऑर्डर देने में "
+            "आपकी मदद के लिए यहाँ हूँ।",
+            f"Namaste! Main {b} ka AI assistant hoon. Ghar ki decor chunne aur order dene mein "
+            "aapki madad ke liye yahan hoon.",
+        )
+
+    def ask_need(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "What are you looking for? For example: vases, cushions, lamps, rugs, mirrors, wall "
+            "art or planters. Say 'catalogue' to see everything.",
+            "आप क्या ढूँढ रहे हैं? जैसे: फूलदान, कुशन, लैंप, दरी, आईना, वॉल आर्ट या प्लांटर। सब कुछ "
+            "देखने के लिए 'कैटलॉग' लिखें।",
+            "Aap kya dhoondh rahe hain? Jaise: vase, cushion, lamp, rug, mirror, wall art ya "
+            "planter. Sab kuch dekhne ke liye 'catalogue' likhein.",
+        )
+
+    def catalogue_list(self, lang: Language) -> str:
+        rows = "\n".join(
+            f"{i}. {self._pname(p, lang)} - "
+            + _pick(lang, "from ", "शुरुआत ", "shuru ")
+            + f"{inr(p.lowest_price)} [{p.id}]"
+            for i, p in enumerate(self._c.products, 1)
+        )
+        tail = _pick(
+            lang,
+            "Reply with a number to see details, or tell me what you'd like.",
+            "विवरण देखने के लिए नंबर भेजें, या बताएँ आपको क्या चाहिए।",
+            "Details ke liye number bhejein, ya bataiye aapko kya chahiye.",
+        )
+        head = _pick(lang, "Here is what we have:", "हमारे पास यह है:", "Hamare paas yeh hai:")
+        return f"{head}\n{rows}\n{tail}"
+
+    def product_info(self, product: Product, lang: Language) -> str:
+        description = product.description_hi if lang == "hi" else product.description
+        if len(product.variants) > 1:
+            options = "\n".join(f"- {v.label}: {inr(v.price)}" for v in product.variants)
+            price = _pick(lang, "Options:", "विकल्प:", "Options:") + f"\n{options}"
+        else:
+            price = _pick(lang, "Price: ", "कीमत: ", "Price: ") + inr(product.variants[0].price)
+        delivery = _pick(
+            lang,
+            f"Delivery: {product.delivery_days} working days.",
+            f"डिलीवरी: {product.delivery_days} कार्य दिवस।",
+            f"Delivery: {product.delivery_days} working days.",
+        )
+        ask = _pick(
+            lang,
+            "Would you like to order it? Tell me the size and quantity.",
+            "क्या आप इसे ऑर्डर करना चाहेंगे? साइज़ और मात्रा बताएँ।",
+            "Kya aap ise order karna chahenge? Size aur quantity bataiye.",
+        )
+        return f"{self._pname(product, lang)} [{product.id}]\n{description}\n{price}\n{delivery}\n{ask}"
+
+    def choose_product(self, options: list[Product], lang: Language) -> str:
+        rows = "\n".join(
+            f"{i}. {self._pname(p, lang)} - {inr(p.lowest_price)} [{p.id}]"
+            for i, p in enumerate(options, 1)
+        )
+        head = _pick(
+            lang,
+            "Which one do you mean? Reply with the number.",
+            "आपका मतलब कौन सा है? नंबर भेजें।",
+            "Aapka matlab kaun sa hai? Number bhejein.",
+        )
+        return f"{head}\n{rows}"
+
+    def choose_variant(self, product: Product, lang: Language) -> str:
+        rows = "\n".join(
+            f"{i}. {v.label} - {inr(v.price)}" for i, v in enumerate(product.variants, 1)
+        )
+        name = self._pname(product, lang)
+        head = _pick(
+            lang,
+            f"Which size would you like for {name}? Reply with the number.",
+            f"{name} के लिए कौन सा साइज़ चाहिए? नंबर भेजें।",
+            f"{name} ke liye kaun sa size chahiye? Number bhejein.",
+        )
+        return f"{head}\n{rows}"
+
+    def invalid_option(self, count: int, lang: Language) -> str:
+        return _pick(
+            lang,
+            f"Please reply with a number from 1 to {count}.",
+            f"कृपया 1 से {count} के बीच का नंबर भेजें।",
+            f"Kripya 1 se {count} ke beech ka number bhejein.",
+        )
+
+    def added(
+        self, product: Product, variant: Variant, qty: int, cart: Order, lang: Language
+    ) -> str:
+        t = self._shipping_totals(cart)
+        what = self._variant_text(product, variant, lang)
+        return _pick(
+            lang,
+            f"Added {qty} x {what} - {inr(variant.price * qty)}. Cart subtotal: {inr(t.subtotal)}.",
+            f"{qty} x {what} जोड़ दिया - {inr(variant.price * qty)}। कार्ट का सबटोटल: {inr(t.subtotal)}।",
+            f"{qty} x {what} add kar diya - {inr(variant.price * qty)}. Cart subtotal: {inr(t.subtotal)}.",
+        )
+
+    def low_stock(self, product: Product, variant: Variant, available: int, lang: Language) -> str:
+        what = self._variant_text(product, variant, lang)
+        if available <= 0:
+            return _pick(
+                lang,
+                f"Sorry, I can't add any more of {what}.",
+                f"माफ़ कीजिए, {what} और नहीं जोड़ सकता।",
+                f"Sorry, {what} aur add nahi kar sakta.",
+            )
+        return _pick(
+            lang,
+            f"Sorry, I can add at most {available} more of {what}. How many would you like?",
+            f"माफ़ कीजिए, {what} अधिकतम {available} और जोड़ सकता हूँ। आपको कितने चाहिए?",
+            f"Sorry, {what} maximum {available} aur add kar sakta hoon. Aapko kitne chahiye?",
+        )
+
+    def which_product(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Which product would you like? Tell me its name, or say 'catalogue' to see everything.",
+            "आपको कौन सा प्रोडक्ट चाहिए? उसका नाम बताएँ, या सब देखने के लिए 'कैटलॉग' लिखें।",
+            "Aapko kaun sa product chahiye? Naam bataiye, ya sab dekhne ke liye 'catalogue' likhein.",
+        )
+
+    def removed(self, count: int, lang: Language) -> str:
+        if count:
+            return _pick(lang, "Removed it from your cart.", "इसे आपके कार्ट से हटा दिया।",
+                         "Ise aapke cart se hata diya.")  # fmt: skip
+        return _pick(
+            lang,
+            "That item isn't in your cart.",
+            "यह आइटम आपके कार्ट में नहीं है।",
+            "Yeh item aapke cart mein nahi hai.",
+        )
+
+    def cart_empty(self, lang: Language) -> str:
+        return _pick(lang, "Your cart is empty.", "आपका कार्ट खाली है।", "Aapka cart khaali hai.")
+
+    def _shipping_totals(self, order: Order) -> Totals:
+        shipping = self._c.shipping
+        return totals(order.lines, shipping.free_above, shipping.fee)
+
+    def summary(self, order: Order, name: str | None, address: str | None, pincode: str | None,
+                lang: Language) -> str:  # fmt: skip
+        t = self._shipping_totals(order)
+        rows = "\n".join(
+            f"- {line.quantity} x {self._line_name(line, lang)} - {inr(line.amount)}"
+            for line in order.lines
+        )
+        free = _pick(lang, "Free", "मुफ़्त", "Free")
+        delivery = free if t.shipping == 0 else inr(t.shipping)
+        labels = _pick(
+            lang,
+            f"Subtotal: {inr(t.subtotal)}\nDelivery: {delivery}\nTotal: {inr(t.total)} (pay on delivery)",
+            f"सबटोटल: {inr(t.subtotal)}\nडिलीवरी: {delivery}\nकुल: {inr(t.total)} (डिलीवरी पर भुगतान)",
+            f"Subtotal: {inr(t.subtotal)}\nDelivery: {delivery}\nTotal: {inr(t.total)} (delivery par payment)",
+        )
+        head = _pick(lang, "Your order:", "आपका ऑर्डर:", "Aapka order:")
+        text = f"{head}\n{rows}\n{labels}"
+        if name and address and pincode:
+            to = _pick(lang, "Deliver to", "डिलीवरी पता", "Deliver to")
+            place = address if pincode in address else f"{address} - {pincode}"
+            text += f"\n{to}: {name}, {place}"
+        return text
+
+    def ask_name(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "To place the order, may I have your name?",
+            "ऑर्डर देने के लिए, कृपया अपना नाम बताएँ।",
+            "Order dene ke liye, kripya apna naam bataiye.",
+        )
+
+    def ask_address(self, name: str, lang: Language) -> str:
+        return _pick(
+            lang,
+            f"Thanks {name}! Please share your full delivery address with the 6-digit pincode.",
+            f"धन्यवाद {name}! कृपया 6 अंकों के पिनकोड के साथ अपना पूरा डिलीवरी पता भेजें।",
+            f"Thanks {name}! Kripya 6 digit pincode ke saath apna poora delivery address bhejein.",
+        )
+
+    def ask_pincode(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "I still need your 6-digit pincode.",
+            "मुझे आपका 6 अंकों का पिनकोड भी चाहिए।",
+            "Mujhe aapka 6 digit pincode bhi chahiye.",
+        )
+
+    def ask_confirm(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Reply YES to confirm this order, or tell me what to change.",
+            "इस ऑर्डर की पुष्टि के लिए 'हाँ' लिखें, या बताएँ क्या बदलना है।",
+            "Is order ko confirm karne ke liye 'haan' likhein, ya bataiye kya badalna hai.",
+        )
+
+    def confirmed(self, order: Order, name: str, lang: Language) -> str:
+        t = self._shipping_totals(order)
+        days = self._delivery_window(order)
+        return _pick(
+            lang,
+            f"Thank you, {name}! Your order {order.number} is confirmed. Total {inr(t.total)}, to be "
+            f"paid on delivery. Estimated delivery: {days} working days.",
+            f"धन्यवाद, {name}! आपका ऑर्डर {order.number} कन्फर्म हो गया है। कुल {inr(t.total)}, "
+            f"डिलीवरी पर भुगतान करना है। अनुमानित डिलीवरी: {days} कार्य दिवस।",
+            f"Thank you, {name}! Aapka order {order.number} confirm ho gaya hai. Total {inr(t.total)}, "
+            f"delivery par payment karna hai. Estimated delivery: {days} working days.",
+        )
+
+    def _delivery_window(self, order: Order) -> str:
+        low, high = [], []
+        for line in order.lines:
+            product = self._c.get(line.product_id)
+            if product:
+                a, _, b = product.delivery_days.partition("-")
+                low.append(int(a))
+                high.append(int(b or a))
+        return f"{max(low, default=4)}-{max(high, default=7)}"
+
+    def nothing_to_confirm(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "There is nothing to confirm yet.",
+            "अभी पुष्टि करने के लिए कुछ नहीं है।",
+            "Abhi confirm karne ke liye kuch nahi hai.",
+        )
+
+    def ask_change(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "No problem. What would you like to change: the items, your name or the address?",
+            "कोई बात नहीं। आप क्या बदलना चाहेंगे: आइटम, नाम या पता?",
+            "Koi baat nahi. Aap kya badalna chahenge: items, naam ya address?",
+        )
+
+    def declined(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Okay. Let me know whenever you'd like help.",
+            "ठीक है। जब भी मदद चाहिए, बताइए।",
+            "Theek hai. Jab bhi madad chahiye, bataiye.",
+        )
+
+    def ask_new(self, field: Field, lang: Language) -> str:
+        if field == "name":
+            return _pick(lang, "Sure. What name should I use?", "ज़रूर। मैं कौन सा नाम लिखूँ?",
+                         "Zaroor. Main kaun sa naam likhoon?")  # fmt: skip
+        return _pick(
+            lang,
+            "Sure. Please send the new delivery address with the 6-digit pincode.",
+            "ज़रूर। कृपया 6 अंकों के पिनकोड के साथ नया डिलीवरी पता भेजें।",
+            "Zaroor. Kripya 6 digit pincode ke saath naya delivery address bhejein.",
+        )
+
+    def cancelled(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "I've cleared your cart. Tell me when you'd like to start again.",
+            "मैंने आपका कार्ट खाली कर दिया है। दोबारा शुरू करना हो तो बताइए।",
+            "Maine aapka cart khaali kar diya hai. Dobara shuru karna ho to bataiye.",
+        )
+
+    def policy(self, topic: Topic, lang: Language) -> str:
+        return self._c.policies[topic][lang]
+
+    def human(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "I've asked a member of our team to contact you here on WhatsApp shortly.",
+            "मैंने हमारी टीम के एक सदस्य से कहा है कि वे जल्द ही आपसे WhatsApp पर संपर्क करें।",
+            "Maine hamari team ke ek member se kaha hai ki woh jald hi aapse WhatsApp par contact karein.",
+        )
+
+    def thanks(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "You're welcome! Message me any time.",
+            "आपका स्वागत है! कभी भी संदेश भेजिए।",
+            "Aapka swagat hai! Kabhi bhi message kijiye.",
+        )
+
+    def fallback(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Sorry, I didn't quite get that. I can show products, answer questions about delivery, "
+            "returns and payment, or help you place an order.",
+            "माफ़ कीजिए, मैं समझ नहीं पाया। मैं प्रोडक्ट दिखा सकता हूँ, डिलीवरी, रिटर्न और भुगतान के "
+            "सवालों के जवाब दे सकता हूँ, या ऑर्डर देने में मदद कर सकता हूँ।",
+            "Sorry, main samajh nahi paaya. Main products dikha sakta hoon, delivery, return aur "
+            "payment ke sawaalon ke jawab de sakta hoon, ya order dene mein madad kar sakta hoon.",
+        )
+
+    def unsupported(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Sorry, I can only read text messages for now. Please type your message.",
+            "माफ़ कीजिए, अभी मैं सिर्फ़ टेक्स्ट संदेश पढ़ सकता हूँ। कृपया अपना संदेश लिखकर भेजें।",
+            "Sorry, abhi main sirf text message padh sakta hoon. Kripya apna message likhkar bhejein.",
+        )

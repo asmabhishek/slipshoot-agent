@@ -2,3 +2,21 @@
 
 Owns: lead, contact, contact_identifier, lead_stage_history.
 """
+
+from salesagent.lead_core.leads import (
+    SCHEMA,
+    Lead,
+    get_lead,
+    normalise_phone,
+    update_details,
+    upsert_whatsapp_lead,
+)
+
+__all__ = [
+    "SCHEMA",
+    "Lead",
+    "get_lead",
+    "normalise_phone",
+    "update_details",
+    "upsert_whatsapp_lead",
+]

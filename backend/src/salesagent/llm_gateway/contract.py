@@ -1,0 +1,55 @@
+"""Provider-neutral contract for understanding a customer message.
+
+The model only extracts structured meaning. It never writes the reply and never performs side
+effects: the agent runtime owns tools, state and the wording of answers (FR-AGT-4).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+Language = Literal["en", "hi", "hinglish"]
+Intent = Literal[
+    "greeting",
+    "browse",
+    "product_info",
+    "add_item",
+    "remove_item",
+    "view_cart",
+    "confirm",
+    "decline",
+    "provide_details",
+    "change_details",
+    "policy",
+    "human",
+    "cancel",
+    "thanks",
+    "other",
+]
+Topic = Literal["delivery", "returns", "payment"]
+Field = Literal["name", "address"]
+
+
+@dataclass(frozen=True)
+class UnderstandRequest:
+    text: str
+    expecting: Field | None = None
+    previous_language: Language | None = None
+
+
+@dataclass(frozen=True)
+class Understanding:
+    intent: Intent
+    language: Language | None = None
+    quantity: int | None = None
+    topic: Topic | None = None
+    field: Field | None = None
+    name: str | None = None
+    address: str | None = None
+    pincode: str | None = None
+    bare_number: int | None = None
+
+
+class LlmGateway(Protocol):
+    def understand(self, request: UnderstandRequest) -> Understanding: ...

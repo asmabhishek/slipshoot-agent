@@ -1,0 +1,131 @@
+{
+  "version": "2026-12-16-sample",
+  "business": { "name": "Griha Sajja Decor", "currency": "INR" },
+  "shipping": { "free_above": 1499, "fee": 99 },
+  "policies": {
+    "delivery": {
+      "en": "We deliver across India in 4-7 working days. Delivery is free on orders above ₹1,499; otherwise it is ₹99.",
+      "hi": "हम पूरे भारत में 4-7 कार्य दिवसों में डिलीवरी करते हैं। ₹1,499 से ऊपर के ऑर्डर पर डिलीवरी मुफ़्त है, अन्यथा ₹99।",
+      "hinglish": "Hum poore India mein 4-7 working days mein delivery karte hain. ₹1,499 se upar ke order par delivery free hai, warna ₹99."
+    },
+    "returns": {
+      "en": "Unused items can be returned within 7 days of delivery. Damaged items are replaced free of charge.",
+      "hi": "इस्तेमाल न किए गए सामान को डिलीवरी के 7 दिनों के भीतर वापस किया जा सकता है। क्षतिग्रस्त सामान मुफ़्त बदला जाता है।",
+      "hinglish": "Use na kiye hue items delivery ke 7 din ke andar return ho sakte hain. Damaged items free mein replace hote hain."
+    },
+    "payment": {
+      "en": "You can pay on delivery (cash or UPI to the courier). No advance payment is needed.",
+      "hi": "आप डिलीवरी पर भुगतान कर सकते हैं (कूरियर को कैश या UPI)। कोई एडवांस भुगतान नहीं चाहिए।",
+      "hinglish": "Aap delivery par payment kar sakte hain (courier ko cash ya UPI). Advance payment ki zaroorat nahi hai."
+    }
+  },
+  "products": [
+    {
+      "id": "DEC-CUSH-01",
+      "name": "Jaipur Block-Print Cushion Cover Set (2 pcs)",
+      "name_hi": "जयपुर ब्लॉक-प्रिंट कुशन कवर सेट (2 पीस)",
+      "category": "Cushions",
+      "description": "Hand block-printed cotton covers in indigo and ivory, with a hidden zip. Inserts not included.",
+      "description_hi": "इंडिगो और आइवरी रंग में हाथ से ब्लॉक-प्रिंट किए गए कॉटन कवर, छुपी हुई ज़िप के साथ। कुशन अंदर नहीं आता।",
+      "delivery_days": "4-6",
+      "keywords": ["cushion", "cushions", "cushion cover", "pillow", "pillow cover", "block print", "कुशन", "तकिया", "kushan", "takiya", "गद्दी"],
+      "variants": [
+        { "id": "40x40", "label": "40 x 40 cm", "price": 799, "stock": 40 },
+        { "id": "50x50", "label": "50 x 50 cm", "price": 999, "stock": 25 }
+      ]
+    },
+    {
+      "id": "DEC-VASE-01",
+      "name": "Terra Handcrafted Ceramic Vase",
+      "name_hi": "टेरा हैंडक्राफ्टेड सिरेमिक फूलदान",
+      "category": "Vases",
+      "description": "Matte terracotta-glaze ceramic vase, made by hand, so each piece is slightly different.",
+      "description_hi": "मैट टेराकोटा ग्लेज़ वाला हाथ से बना सिरेमिक फूलदान, इसलिए हर पीस थोड़ा अलग होता है।",
+      "delivery_days": "4-7",
+      "keywords": ["vase", "vases", "flower vase", "flower pot", "फूलदान", "गुलदान", "phooldan", "guldan", "phool daan"],
+      "variants": [
+        { "id": "20cm", "label": "Small, 20 cm", "price": 649, "stock": 30 },
+        { "id": "35cm", "label": "Large, 35 cm", "price": 1199, "stock": 12 }
+      ]
+    },
+    {
+      "id": "DEC-ART-01",
+      "name": "Monsoon Hues Abstract Canvas Wall Art",
+      "name_hi": "मॉनसून ह्यूज़ एब्स्ट्रैक्ट कैनवास वॉल आर्ट",
+      "category": "Wall art",
+      "description": "Acrylic-print canvas, 60 x 90 cm, in a black wooden frame. Comes ready to hang.",
+      "description_hi": "60 x 90 सेमी का एक्रिलिक-प्रिंट कैनवास, काले लकड़ी के फ्रेम में। टाँगने के लिए तैयार।",
+      "delivery_days": "5-7",
+      "keywords": ["wall art", "art", "painting", "canvas", "wall frame", "picture", "पेंटिंग", "तस्वीर", "वॉल आर्ट", "tasveer", "tasvir"],
+      "variants": [
+        { "id": "60x90", "label": "60 x 90 cm", "price": 2499, "stock": 8 }
+      ]
+    },
+    {
+      "id": "DEC-LAMP-01",
+      "name": "Rattan Woven Pendant Lamp",
+      "name_hi": "रतन बुना हुआ पेंडेंट लैंप",
+      "category": "Lamps",
+      "description": "Hand-woven rattan shade, 40 cm wide, with a 1.5 m cord. Bulb not included (E27).",
+      "description_hi": "हाथ से बुना रतन शेड, 40 सेमी चौड़ा, 1.5 मीटर तार के साथ। बल्ब (E27) शामिल नहीं है।",
+      "delivery_days": "5-7",
+      "keywords": ["lamp", "lamps", "pendant", "pendant lamp", "hanging lamp", "hanging light", "rattan", "ceiling light", "लैंप", "झूमर", "jhumar"],
+      "variants": [
+        { "id": "std", "label": "40 cm", "price": 2899, "stock": 10 }
+      ]
+    },
+    {
+      "id": "DEC-LAMP-02",
+      "name": "Brass Diya Table Lamp",
+      "name_hi": "ब्रास दीया टेबल लैंप",
+      "category": "Lamps",
+      "description": "Solid brass table lamp inspired by a traditional diya, 22 cm tall, with a warm LED bulb.",
+      "description_hi": "पारंपरिक दीये से प्रेरित ठोस पीतल का टेबल लैंप, 22 सेमी ऊँचा, वार्म LED बल्ब के साथ।",
+      "delivery_days": "4-6",
+      "keywords": ["lamp", "lamps", "table lamp", "brass", "brass lamp", "diya", "diya lamp", "दीया", "दिया", "लैंप", "peetal"],
+      "variants": [
+        { "id": "std", "label": "22 cm", "price": 1799, "stock": 15 }
+      ]
+    },
+    {
+      "id": "DEC-RUG-01",
+      "name": "Cotton Dhurrie Rug",
+      "name_hi": "कॉटन दरी रग",
+      "category": "Rugs",
+      "description": "Flat-woven cotton dhurrie in a geometric grey and mustard pattern. Machine washable on a gentle cycle.",
+      "description_hi": "ग्रे और सरसों रंग के ज्यामितीय डिज़ाइन में बुनी कॉटन दरी। जेंटल साइकल में मशीन में धुल सकती है।",
+      "delivery_days": "5-8",
+      "keywords": ["rug", "rugs", "dhurrie", "durrie", "carpet", "mat", "कालीन", "दरी", "रग", "kaleen", "dari"],
+      "variants": [
+        { "id": "4x6", "label": "4 x 6 ft", "price": 3499, "stock": 6 },
+        { "id": "5x7", "label": "5 x 7 ft", "price": 4999, "stock": 4 }
+      ]
+    },
+    {
+      "id": "DEC-MIRR-01",
+      "name": "Round Wooden-Frame Mirror",
+      "name_hi": "गोल लकड़ी के फ्रेम वाला आईना",
+      "category": "Mirrors",
+      "description": "24-inch round mirror in a mango-wood frame with a natural finish. Comes with wall hooks.",
+      "description_hi": "आम की लकड़ी के फ्रेम में 24 इंच का गोल आईना, प्राकृतिक फ़िनिश के साथ। दीवार के हुक शामिल हैं।",
+      "delivery_days": "5-7",
+      "keywords": ["mirror", "mirrors", "wall mirror", "round mirror", "आईना", "शीशा", "दर्पण", "aaina", "sheesha", "darpan"],
+      "variants": [
+        { "id": "24in", "label": "24 inch", "price": 2199, "stock": 9 }
+      ]
+    },
+    {
+      "id": "DEC-PLNT-01",
+      "name": "Macramé Hanging Planter (Set of 2)",
+      "name_hi": "मैक्रमे हैंगिंग प्लांटर (2 का सेट)",
+      "category": "Planters",
+      "description": "Two cotton-rope macramé hangers with steel hooks. Fits 4 to 6 inch pots. Pots and plants not included.",
+      "description_hi": "स्टील हुक के साथ कॉटन-रस्सी के दो मैक्रमे हैंगर। 4 से 6 इंच के गमलों में फिट। गमले और पौधे शामिल नहीं हैं।",
+      "delivery_days": "4-6",
+      "keywords": ["planter", "planters", "plant holder", "hanging planter", "macrame", "plant pot", "pot", "गमला", "प्लांटर", "पौधा", "gamla", "gamle", "paudha"],
+      "variants": [
+        { "id": "set2", "label": "Set of 2", "price": 899, "stock": 35 }
+      ]
+    }
+  ]
+}

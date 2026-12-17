@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from salesagent.llm_gateway import Language
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_state (
+    conversation_id INTEGER PRIMARY KEY,
+    step TEXT NOT NULL,
+    language TEXT,
+    pending TEXT,
+    focus_product_id TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL,
+    intent TEXT NOT NULL,
+    step_before TEXT NOT NULL,
+    step_after TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_call (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES agent_run (id),
+    name TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+Step = Literal[
+    "new",
+    "browsing",
+    "collecting_name",
+    "collecting_address",
+    "awaiting_confirmation",
+    "review",
+    "ordered",
+    "handover",
+]
+
+
+@dataclass
+class AgentState:
+    conversation_id: int
+    step: Step = "new"
+    language: Language | None = None
+    pending: dict[str, Any] | None = None
+    focus_product_id: str | None = None
+
+    @property
+    def is_new(self) -> bool:
+        return self.step == "new"
+
+
+def load_state(conn: sqlite3.Connection, conversation_id: int) -> AgentState:
+    row = conn.execute(
+        "SELECT * FROM agent_state WHERE conversation_id = ?", (conversation_id,)
+    ).fetchone()
+    if row is None:
+        return AgentState(conversation_id)
+    return AgentState(
+        conversation_id,
+        row["step"],
+        row["language"],
+        json.loads(row["pending"]) if row["pending"] else None,
+        row["focus_product_id"],
+    )
+
+
+def save_state(conn: sqlite3.Connection, state: AgentState) -> None:
+    conn.execute(
+        "INSERT INTO agent_state (conversation_id, step, language, pending, focus_product_id, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (conversation_id) DO UPDATE SET "
+        "step = excluded.step, language = excluded.language, pending = excluded.pending, "
+        "focus_product_id = excluded.focus_product_id, updated_at = excluded.updated_at",
+        (
+            state.conversation_id,
+            state.step,
+            state.language,
+            json.dumps(state.pending) if state.pending else None,
+            state.focus_product_id,
+            datetime.now(UTC).isoformat(),
+        ),
+    )
+
+
+def start_run(conn: sqlite3.Connection, conversation_id: int, intent: str, step_before: str) -> int:
+    cursor = conn.execute(
+        "INSERT INTO agent_run (conversation_id, intent, step_before, step_after, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (conversation_id, intent, step_before, step_before, datetime.now(UTC).isoformat()),
+    )
+    return int(cursor.lastrowid or 0)
+
+
+def finish_run(conn: sqlite3.Connection, run_id: int, step_after: str) -> None:
+    conn.execute("UPDATE agent_run SET step_after = ? WHERE id = ?", (step_after, run_id))

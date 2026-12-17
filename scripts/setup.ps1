@@ -6,12 +6,27 @@ if (-not (Test-Path .venv)) { python -m venv .venv }
 & .\.venv\Scripts\python.exe -m pip install --quiet --upgrade pip
 & .\.venv\Scripts\python.exe -m pip install --quiet -e ".[dev]"
 
-if (-not (Test-Path .env)) {
-    $bytes = New-Object byte[] 32
-    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $secret = [Convert]::ToBase64String($bytes)
-    (Get-Content .env.example) -replace '^SALESAGENT_SIMULATOR_WEBHOOK_SECRET=.*$', "SALESAGENT_SIMULATOR_WEBHOOK_SECRET=$secret" |
-        Set-Content .env -Encoding utf8
-    Write-Host 'Created backend\.env with a random local simulator secret.'
+if (-not (Test-Path .env)) { Copy-Item .env.example .env; Write-Host 'Created backend\.env from .env.example.' }
+
+# Add any settings introduced since .env was created, then fill empty local test secrets.
+$existing = Get-Content .env
+foreach ($line in Get-Content .env.example) {
+    if ($line -match '^(SALESAGENT_[A-Z_]+)=(.*)$' -and -not ($existing -match "^$($Matches[1])=")) {
+        Add-Content .env $line
+        Write-Host "Added $($Matches[1]) to backend\.env."
+    }
 }
-Write-Host 'Setup complete. Run scripts\check.ps1 to verify, scripts\run.ps1 to start the API.'
+$lines = Get-Content .env
+foreach ($key in 'SALESAGENT_SIMULATOR_WEBHOOK_SECRET', 'SALESAGENT_SIMULATOR_VERIFY_TOKEN', 'SALESAGENT_SIMULATOR_ACCESS_TOKEN') {
+    if ($lines -match "^$key=\s*$") {
+        $bytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $lines = $lines -replace "^$key=\s*$", "$key=$([Convert]::ToBase64String($bytes))"
+        Write-Host "Generated a random local value for $key."
+    }
+}
+[System.IO.File]::WriteAllLines((Join-Path (Get-Location) '.env'), $lines)
+if ($lines -match '^SALESAGENT_OUTBOUND_ENABLED=false') {
+    Write-Host 'Note: SALESAGENT_OUTBOUND_ENABLED=false, so the agent will not reply. Set it to true for local simulator use.' -ForegroundColor Yellow
+}
+Write-Host 'Setup complete. Run scripts\check.ps1 to verify, scripts\run.ps1 and scripts\simulator.ps1 to start the API and simulator.'

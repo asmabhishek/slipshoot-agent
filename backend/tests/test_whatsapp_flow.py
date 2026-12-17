@@ -1,0 +1,130 @@
+"""Webhook to reply pipeline: capture, queue, agent, policy, dispatch, delivery statuses."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from conftest import PHONE, VERIFY_TOKEN, FakeAdapter, FakeResult, Harness, make_settings
+from salesagent.main import create_app
+
+
+def test_message_gets_one_reply_from_the_agent(harness: Harness) -> None:
+    reply = harness.say("Hi")
+    assert "AI assistant" in reply
+    assert [(m["direction"], m["status"]) for m in harness.transcript()] == [
+        ("in", "received"),
+        ("out", "sent"),
+    ]
+    assert harness.adapter.sent[0].to == PHONE
+
+
+def test_duplicate_delivery_creates_one_reply(harness: Harness) -> None:
+    payload = harness.message("Hi", msg_id="wamid.same")
+    assert harness.signed_post(payload).json() == {"accepted": 1, "duplicates": 0}
+    assert harness.signed_post(payload).json() == {"accepted": 0, "duplicates": 1}
+    harness.worker.drain()
+    assert len(harness.adapter.sent) == 1
+
+
+def test_invalid_signature_is_rejected_and_quarantined_without_the_body(harness: Harness) -> None:
+    response = harness.signed_post(harness.message("secret text"), secret="wrong")
+    assert response.status_code == 401
+    harness.worker.drain()
+    assert harness.adapter.sent == []
+    assert harness.client.get("/local/queue").json() == {}
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        row = conn.execute("SELECT reason, payload FROM quarantine").fetchone()
+    assert row["reason"] == "invalid_signature"
+    assert row["payload"] is None
+
+
+def test_malformed_authentic_payload_is_quarantined(harness: Harness) -> None:
+    assert harness.signed_post(b'{"object": "page"}').status_code == 400
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        assert conn.execute("SELECT COUNT(*) AS n FROM quarantine").fetchone()["n"] == 1
+
+
+def test_webhook_verification_handshake(harness: Harness) -> None:
+    url = "/webhooks/whatsapp"
+    ok = harness.client.get(
+        url,
+        params={"hub.mode": "subscribe", "hub.verify_token": VERIFY_TOKEN, "hub.challenge": "abc"},
+    )
+    assert (ok.status_code, ok.text) == (200, "abc")
+    bad = harness.client.get(
+        url, params={"hub.mode": "subscribe", "hub.verify_token": "nope", "hub.challenge": "abc"}
+    )
+    assert bad.status_code == 403
+
+
+def test_full_order_is_confirmed_only_after_summary_and_yes(harness: Harness) -> None:
+    harness.say("I want a vase")
+    assert "Added" in harness.say("2")
+    assert "delivery address" in harness.say("Asha Rao")
+    harness.say("14 Lake Road, Mysuru 570001")
+    assert harness.client.get("/local/orders").json() == []  # nothing confirmed yet
+    confirmation = harness.say("yes")
+    assert "ORD-00001" in confirmation
+    orders = harness.client.get("/local/orders").json()
+    assert len(orders) == 1
+    assert orders[0]["subtotal"] == 1199 and orders[0]["total"] == 1298
+    assert str(orders[0]["phone"]).startswith("*")
+    assert orders[0]["lines"][0]["variant_id"] == "35cm"
+
+
+def test_status_webhooks_never_move_a_message_backwards(harness: Harness) -> None:
+    harness.say("Hi")
+    out_id = "wamid.out.1"
+    now = int(time.time())
+    for status, offset in (("delivered", 1), ("sent", 2), ("read", 3), ("delivered", 4)):
+        harness.signed_post(harness.status(out_id, status, now + offset))
+        harness.worker.drain()
+    assert harness.transcript()[-1]["status"] == "read"
+    harness.signed_post(harness.status(out_id, "failed", now + 9))
+    harness.worker.drain()
+    assert harness.transcript()[-1]["status"] == "read"
+
+
+def test_provider_outage_is_retried_without_running_the_agent_twice(harness: Harness) -> None:
+    harness.adapter.failures.append(FakeResult(False, error="HTTP 503", retryable=True))
+    harness.signed_post(harness.message("I want a lamp"))
+    harness.worker.drain()
+    assert harness.adapter.sent == []
+    assert harness.client.get("/local/queue").json() == {"pending": 1}
+
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        conn.execute("UPDATE job SET available_at = '2000-01-01T00:00:00+00:00'")
+    harness.worker.drain()
+    assert len(harness.adapter.sent) == 1
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        assert conn.execute("SELECT COUNT(*) AS n FROM agent_run").fetchone()["n"] == 1
+
+
+def test_permanent_provider_error_marks_the_message_failed(harness: Harness) -> None:
+    harness.adapter.failures.append(FakeResult(False, error="Invalid token (code 190)"))
+    harness.signed_post(harness.message("Hi"))
+    harness.worker.drain()
+    assert harness.transcript()[-1]["status"] == "failed"
+    assert harness.client.get("/local/queue").json() == {"done": 1}
+
+
+def test_reply_to_a_message_outside_the_24_hour_window_is_denied(harness: Harness) -> None:
+    harness.signed_post(harness.message("Hi", age_seconds=25 * 3600))
+    harness.worker.drain()
+    assert harness.adapter.sent == []
+    last = harness.transcript()[-1]
+    assert (last["status"], last["error"]) == ("denied", "session_window_closed")
+
+
+def test_channel_kill_switch_blocks_every_reply(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    settings = make_settings(tmp_path, channel_flags={"whatsapp": False})
+    with TestClient(create_app(settings, adapters={"whatsapp": adapter})) as client:
+        harness = Harness(client, adapter)
+        harness.signed_post(harness.message("Hi"))
+        harness.worker.drain()
+        assert adapter.sent == []
+        assert harness.transcript()[-1]["error"] == "outbound_disabled"

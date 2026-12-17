@@ -21,6 +21,28 @@ def test_simulator_requires_secret() -> None:
         make(simulator_enabled=True)
 
 
+def test_simulator_requires_verify_and_access_tokens() -> None:
+    with pytest.raises(ValidationError, match="VERIFY_TOKEN"):
+        make(simulator_enabled=True, simulator_webhook_secret=SecretStr("x"))
+    with pytest.raises(ValidationError, match="ACCESS_TOKEN"):
+        make(
+            simulator_enabled=True,
+            simulator_webhook_secret=SecretStr("x"),
+            simulator_verify_token=SecretStr("y"),
+        )
+
+
+def test_simulator_must_be_reached_over_loopback() -> None:
+    with pytest.raises(ValidationError, match="loopback"):
+        make(
+            simulator_enabled=True,
+            simulator_webhook_secret=SecretStr("x"),
+            simulator_verify_token=SecretStr("y"),
+            simulator_access_token=SecretStr("z"),
+            simulator_base_url="https://graph.facebook.com",
+        )
+
+
 def test_simulator_rejected_in_production() -> None:
     with pytest.raises(ValidationError, match="production"):
         make(env="production", simulator_enabled=True, simulator_webhook_secret=SecretStr("x"))
@@ -42,5 +64,10 @@ def test_channel_outbound_needs_global_and_channel_flag() -> None:
 
 
 def test_secret_is_not_exposed_in_repr() -> None:
-    s = make(simulator_enabled=True, simulator_webhook_secret=SecretStr("topsecret"))
+    s = make(
+        simulator_enabled=True,
+        simulator_webhook_secret=SecretStr("topsecret"),
+        simulator_verify_token=SecretStr("verify"),
+        simulator_access_token=SecretStr("access"),
+    )
     assert "topsecret" not in repr(s)
