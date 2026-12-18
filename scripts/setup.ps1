@@ -4,7 +4,7 @@ Set-Location $backend
 
 if (-not (Test-Path .venv)) { python -m venv .venv }
 & .\.venv\Scripts\python.exe -m pip install --quiet --upgrade pip
-& .\.venv\Scripts\python.exe -m pip install --quiet -e ".[dev]"
+& .\.venv\Scripts\python.exe -m pip install --quiet -e ".[dev,azure]"
 
 if (-not (Test-Path .env)) { Copy-Item .env.example .env; Write-Host 'Created backend\.env from .env.example.' }
 

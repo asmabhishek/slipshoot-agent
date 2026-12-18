@@ -64,6 +64,9 @@ class Settings(BaseSettings):
 
     # Azure OpenAI (Microsoft Foundry). Used when llm_provider is azure_foundry.
     azure_openai_endpoint: str = ""
+    # "entra" signs in with the environment's Azure identity (managed identity in Azure, your
+    # `az login` locally), so no key has to be stored anywhere.
+    azure_openai_auth: Literal["api_key", "entra"] = "api_key"
     azure_openai_api_key: SecretStr | None = None
     azure_openai_chat_deployment: str = ""
     azure_openai_transcribe_deployment: str = ""
@@ -101,14 +104,17 @@ class Settings(BaseSettings):
         if self.llm_provider != "azure_foundry":
             return self
         key = self.azure_openai_api_key
-        if key is None or not key.get_secret_value().strip():
+        if self.azure_openai_auth == "api_key" and (
+            key is None or not key.get_secret_value().strip()
+        ):
             raise ValueError(
                 "SALESAGENT_AZURE_OPENAI_API_KEY is required when "
-                "SALESAGENT_LLM_PROVIDER=azure_foundry"
+                "SALESAGENT_LLM_PROVIDER=azure_foundry and SALESAGENT_AZURE_OPENAI_AUTH=api_key"
             )
         if not self.azure_openai_chat_deployment.strip():
             raise ValueError("SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT is required")
-        # The key is sent to this host, so only Azure OpenAI endpoints over HTTPS are accepted.
+        # The key or token is sent to this host, so only Azure OpenAI endpoints over HTTPS are
+        # accepted.
         endpoint = urlparse(self.azure_openai_endpoint)
         host = endpoint.hostname or ""
         if endpoint.scheme != "https" or not host.endswith(AZURE_OPENAI_HOST_SUFFIXES):

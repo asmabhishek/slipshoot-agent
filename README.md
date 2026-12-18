@@ -49,7 +49,8 @@ Settings live in `backend\.env` (created by `scripts\setup.ps1`; the key is left
 |---|---|
 | `SALESAGENT_LLM_PROVIDER` | `fake` (default, offline) or `azure_foundry`. |
 | `SALESAGENT_AZURE_OPENAI_ENDPOINT` | Resource URL, `https://<resource>.openai.azure.com/` (https and Azure hosts only). |
-| `SALESAGENT_AZURE_OPENAI_API_KEY` | Paste your key here. Never commit it; `.env` is git-ignored. |
+| `SALESAGENT_AZURE_OPENAI_API_KEY` | Paste your key here. Never commit it; `.env` is git-ignored. Not needed when `SALESAGENT_AZURE_OPENAI_AUTH=entra`. |
+| `SALESAGENT_AZURE_OPENAI_AUTH` | `api_key` (default) or `entra`. `entra` signs in with your Azure identity (`az login` locally, a managed identity in Azure), so no key is stored. The identity needs the **Cognitive Services OpenAI User** role (or **Foundry User**) on the resource. |
 | `SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT` | Chat deployment name, `gpt-5.4-mini`. |
 | `SALESAGENT_AZURE_OPENAI_TRANSCRIBE_DEPLOYMENT`, `..._SPEECH_DEPLOYMENT`, `..._SPEECH_VOICE` | Optional, for voice: a speech-to-text deployment, a text-to-speech deployment and its voice. |
 | `SALESAGENT_AZURE_OPENAI_REASONING_EFFORT` | Optional tuning for reasoning models; unset by default. |

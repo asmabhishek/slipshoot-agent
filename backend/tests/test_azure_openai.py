@@ -317,3 +317,38 @@ def test_the_azure_provider_builds_text_and_voice_gateways() -> None:
     gateways.close()
     fake = build_gateways(Settings(_env_file=None))  # type: ignore[call-arg]
     assert isinstance(fake.text, FakeLlmGateway) and fake.voice is None
+
+
+def test_entra_auth_needs_no_key_but_still_needs_a_deployment() -> None:
+    settings = azure_settings(azure_openai_auth="entra", azure_openai_api_key=None)
+    assert settings.azure_openai_api_key is None
+    with pytest.raises(ValidationError, match="CHAT_DEPLOYMENT"):
+        azure_settings(
+            azure_openai_auth="entra", azure_openai_api_key=None, azure_openai_chat_deployment=""
+        )
+
+
+def test_entra_requests_carry_a_bearer_token_and_no_key() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return completion()
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = AzureOpenAiClient(ENDPOINT, None, http, "2025-04-01-preview", lambda: "tok-123")
+    AzureFoundryGateway(client, "gpt-5.4-mini").understand(UnderstandRequest("hello"))
+
+    assert seen[0].headers["authorization"] == "Bearer tok-123"
+    assert "api-key" not in seen[0].headers
+
+
+def test_a_failed_azure_sign_in_is_retryable_and_leaks_nothing() -> None:
+    def broken_token() -> str:
+        raise RuntimeError("secret detail from the identity library")
+
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: completion()))
+    client = AzureOpenAiClient(ENDPOINT, None, http, "2025-04-01-preview", broken_token)
+    with pytest.raises(LlmUnavailable) as caught:
+        AzureFoundryGateway(client, "gpt-5.4-mini").understand(UnderstandRequest("hello"))
+    assert "secret detail" not in str(caught.value)

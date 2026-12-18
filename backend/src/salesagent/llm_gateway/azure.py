@@ -2,7 +2,8 @@
 
 Text uses the v1 chat completions API with strict structured output. Voice uses the
 deployment-scoped audio operations (transcriptions and speech). Authentication is the ``api-key``
-header. See https://learn.microsoft.com/azure/foundry/openai/reference
+header, or a Microsoft Entra bearer token when a token provider is given.
+See https://learn.microsoft.com/azure/foundry/openai/reference
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -109,18 +111,36 @@ class AzureOpenAiClient:
     """Thin HTTP client for one Azure OpenAI resource. Holds no secrets in logs or errors."""
 
     def __init__(
-        self, endpoint: str, api_key: str, client: httpx.Client, audio_api_version: str
+        self,
+        endpoint: str,
+        api_key: str | None,
+        client: httpx.Client,
+        audio_api_version: str,
+        token_provider: Callable[[], str] | None = None,
     ) -> None:
+        if api_key is None and token_provider is None:
+            raise ValueError("Either an API key or a token provider is required")
         self._endpoint = endpoint.rstrip("/")
-        self._headers = {"api-key": api_key}
+        self._api_key = api_key
+        self._token_provider = token_provider
         self._client = client
         self._audio_api_version = audio_api_version
+
+    def _auth_headers(self) -> dict[str, str]:
+        if self._token_provider is None:
+            return {"api-key": self._api_key or ""}
+        try:
+            return {"Authorization": f"Bearer {self._token_provider()}"}
+        except Exception as exc:  # the identity library raises many types; none may leak details
+            logger.warning("azure sign-in failed error=%s", type(exc).__name__)
+            raise LlmUnavailable(f"Azure sign-in failed: {type(exc).__name__}") from exc
 
     def _send(self, url: str, **kwargs: Any) -> httpx.Response:
         started = time.monotonic()
         operation = url.split("?")[0].rsplit("/", 2)[-2:]
+        headers = self._auth_headers()
         try:
-            response = self._client.post(url, headers=self._headers, **kwargs)
+            response = self._client.post(url, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             logger.warning(
                 "azure openai unreachable op=%s error=%s", "/".join(operation), type(exc).__name__
