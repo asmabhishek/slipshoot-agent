@@ -13,7 +13,7 @@ scripts\portal.ps1   # portal on http://127.0.0.1:3000
 - **Confirmed orders** with lines, delivery fee and the pay-on-delivery note.
 - **Queue and failures.** Job counts, dead letters with their last error, and quarantined webhook events. Dead jobs can be replayed one by one or all at once. Authentic but malformed events can be replayed after a parser fix; events with a bad signature were never stored, so they cannot be replayed.
 - **Kill switches** for all sending (`global`) or one channel (`channel:whatsapp`). A switch can only stop sending: configuration still decides what may ever be sent. Inbound messages keep being captured. Replies denied while a switch is on are not sent later; replay does not cover them.
-- **Cart follow-ups.** The reminder plan (due time, stage, sent, skipped or cancelled and why), the cadence and contact hours, and who approved the rules. Reminders appear in transcripts labelled "agent reminder".
+- **Cart follow-ups.** Counts of scheduled, sent and not-sent reminders, then the reminders still waiting (soonest first) followed by what happened to the rest, each with the customer and a plain-language reason (for example "the daily reminder limit was reached"). Plans replaced because the customer wrote again are hidden behind a "Show replaced" checkbox, since a chatty customer creates many. The cadence, contact hours and the rules approver are shown above the list. Reminders appear in transcripts labelled "agent reminder".
 - **Consent evidence** under each transcript: what permission exists for the customer, for which purpose, and the pointer to the evidence.
 - **Audit trail** of the latest actions (kill switches, replays, order confirmations, denied sends, opt-outs).
 

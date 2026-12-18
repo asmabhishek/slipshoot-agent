@@ -8,6 +8,7 @@ import {
   type Snapshot,
   type Switch,
 } from "../lib/api";
+import { FollowupsPanel } from "./followups";
 
 const money = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "");
@@ -18,16 +19,17 @@ export default function Home() {
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [showReplaced, setShowReplaced] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      setSnapshot(await loadSnapshot());
+      setSnapshot(await loadSnapshot(showReplaced));
       if (selected !== null) setDetail(await api<ConversationDetail>(`conversations/${selected}`));
       setMessage((current) => (current?.error && current.text.startsWith("Cannot reach") ? null : current));
     } catch (error) {
       setMessage({ text: `Cannot reach the backend: ${(error as Error).message}`, error: true });
     }
-  }, [selected]);
+  }, [selected, showReplaced]);
 
   useEffect(() => {
     void refresh();
@@ -51,6 +53,7 @@ export default function Home() {
   }
   const { armed, switches } = snapshot.switches;
   const dead = snapshot.dead;
+  const customers = new Map(snapshot.conversations.map((c) => [`conversation:${c.id}`, c.name ?? c.phone]));
 
   return (
     <main>
@@ -192,33 +195,12 @@ export default function Home() {
           <p className="muted">Events with a bad signature are never stored, so they cannot be replayed.</p>
         </section>
 
-        <section aria-labelledby="followups">
-          <h2 id="followups">Cart follow-ups</h2>
-          {snapshot.followups.enabled ? (
-            <p className="muted">
-              On. Reminders {snapshot.followups.delays_minutes.join(", ")} min after the customer's last message,
-              {" "}{snapshot.followups.contact_hours}, at most {snapshot.followups.max_per_day} per day.
-              Any customer message replaces the plan; STOP ends reminders.
-              {snapshot.followups.approved_by
-                ? <> Rules approved by <b>{snapshot.followups.approved_by}</b>.</>
-                : <> <b>Not approved</b>: no reminder will be sent until a named approver is set.</>}
-            </p>
-          ) : <p className="muted">Off. Follow-ups are proactive contact and need to be enabled in configuration.</p>}
-          <table>
-            <thead><tr><th>Due</th><th>Stage</th><th>Status</th></tr></thead>
-            <tbody>
-              {snapshot.followups.entries.map((f) => (
-                <tr key={f.id}>
-                  <td>{time(f.due_at)}<div className="muted">{f.subject}</div></td>
-                  <td>{f.stage}</td>
-                  <td><span className={`pill ${f.status === "skipped" ? "warn" : f.status === "done" ? "" : ""}`}>{f.status}</span>
-                    {f.result && <div className="muted">{f.result}</div>}</td>
-                </tr>
-              ))}
-              {snapshot.followups.entries.length === 0 && <tr><td colSpan={3} className="muted">Nothing scheduled.</td></tr>}
-            </tbody>
-          </table>
-        </section>
+        <FollowupsPanel
+          followups={snapshot.followups}
+          customers={customers}
+          showReplaced={showReplaced}
+          onShowReplaced={setShowReplaced}
+        />
 
         <section className="wide" aria-labelledby="audit">
           <h2 id="audit">Audit trail (latest 20)</h2>

@@ -22,6 +22,7 @@ input { border: 1px solid #819c8d; border-radius: .35rem; padding: .4rem; font: 
 .pill { display: inline-block; border-radius: 1rem; padding: .05rem .5rem; font-size: .75rem; background: #e1f0e5; color: #186042; }
 .pill.bad { background: #fde3dd; color: #a83020; }
 .pill.warn { background: #fff1cc; color: #7a5600; }
+.pill.quiet { background: #eceeed; color: #5c7468; }
 .notice { border-left: .25rem solid #276245; padding: .5rem .75rem; background: #e1f0e5; margin: .75rem 0; }
 .notice.error { border-color: #a83020; background: #fff0ed; }
 .chat { display: flex; flex-direction: column; gap: .35rem; background: #e6ddd4; padding: .6rem; border-radius: .5rem; max-height: 22rem; overflow: auto; }

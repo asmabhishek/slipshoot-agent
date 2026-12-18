@@ -14,6 +14,7 @@ from salesagent.scheduler.entries import (
     list_entries,
     reschedule,
     schedule,
+    status_counts,
     tick,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "list_entries",
     "reschedule",
     "schedule",
+    "status_counts",
     "tick",
 ]

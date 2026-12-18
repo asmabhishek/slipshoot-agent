@@ -71,6 +71,7 @@ export type FollowupEntry = {
   due_at: string;
   status: string;
   result: string | null;
+  updated_at: string;
 };
 export type Followups = {
   enabled: boolean;
@@ -78,6 +79,7 @@ export type Followups = {
   delays_minutes: number[];
   contact_hours: string;
   max_per_day: number;
+  counts: Record<string, number>;
   entries: FollowupEntry[];
 };
 
@@ -112,7 +114,7 @@ export async function api<T>(path: string, init: { method?: "POST"; body?: unkno
   return (await response.json()) as T;
 }
 
-export async function loadSnapshot(): Promise<Snapshot> {
+export async function loadSnapshot(includeCancelledFollowups = false): Promise<Snapshot> {
   const [conversations, orders, queue, dead, quarantine, switches, audit, followups] = await Promise.all([
     api<Conversation[]>("conversations"),
     api<Order[]>("orders"),
@@ -121,7 +123,7 @@ export async function loadSnapshot(): Promise<Snapshot> {
     api<QuarantineEntry[]>("quarantine"),
     api<Switches>("switches"),
     api<AuditEntry[]>("audit?limit=20"),
-    api<Followups>("followups"),
+    api<Followups>(`followups?include_cancelled=${includeCancelledFollowups}`),
   ]);
   return { conversations, orders, queue, dead, quarantine, switches, audit, followups };
 }

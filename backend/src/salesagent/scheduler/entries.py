@@ -157,10 +157,27 @@ def tick(db: Database, now: datetime, max_per_minute: int) -> int:
         return len(rows)
 
 
-def list_entries(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+def list_entries(
+    conn: sqlite3.Connection, limit: int = 50, include_cancelled: bool = False
+) -> list[dict[str, Any]]:
+    """Entries still waiting come first, soonest due first; then outcomes, newest first.
+
+    Cancelled entries are replaced plans, not events anyone acts on, and a busy customer produces
+    many. They are filtered before the limit so they can never push a waiting entry off the list.
+    """
     rows = conn.execute(
-        "SELECT id, kind, subject, stage, due_at, status, result FROM schedule_entry "
-        "ORDER BY id DESC LIMIT ?",
-        (limit,),
+        "SELECT id, kind, subject, stage, due_at, status, result, updated_at FROM schedule_entry "
+        "WHERE (? OR status != 'cancelled') "
+        "ORDER BY status NOT IN ('pending', 'enqueued'), "
+        "CASE WHEN status IN ('pending', 'enqueued') THEN due_at END, updated_at DESC, id DESC "
+        "LIMIT ?",
+        (include_cancelled, limit),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def status_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    rows = conn.execute(
+        "SELECT status, COUNT(*) AS n FROM schedule_entry GROUP BY status"
+    ).fetchall()
+    return {row["status"]: row["n"] for row in rows}

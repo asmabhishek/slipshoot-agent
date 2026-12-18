@@ -137,11 +137,12 @@ def change_switch(scope: str, body: SwitchChange, request: Request) -> dict[str,
 
 
 @router.get("/followups")
-def followups(request: Request) -> dict[str, Any]:
+def followups(request: Request, include_cancelled: bool = False) -> dict[str, Any]:
     container = _container(request)
     settings = container.settings
     with container.db.transaction() as conn:
-        entries = scheduler.list_entries(conn)
+        entries = scheduler.list_entries(conn, include_cancelled=include_cancelled)
+        counts = scheduler.status_counts(conn)
     start, end = settings.contact_hours_start, settings.contact_hours_end
     return {
         "enabled": settings.followup_enabled,
@@ -149,6 +150,7 @@ def followups(request: Request) -> dict[str, Any]:
         "delays_minutes": settings.followup_delays_minutes,
         "contact_hours": f"{start:02d}:00-{end:02d}:00 {settings.default_timezone}",
         "max_per_day": settings.contact_max_followups_per_day,
+        "counts": counts,
         "entries": entries,
     }
 

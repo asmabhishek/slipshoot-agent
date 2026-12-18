@@ -14,7 +14,7 @@ REMINDER = "Griha Sajja Decor ("  # reminders name the business then "(AI assist
 
 
 def entries(h: Harness) -> list[dict[str, Any]]:
-    rows = h.client.get("/local/followups").json()["entries"]
+    rows = h.client.get("/local/followups?include_cancelled=true").json()["entries"]
     return sorted(rows, key=lambda e: e["id"])
 
 
@@ -120,6 +120,36 @@ def test_a_customer_message_replaces_the_planned_reminders(followups: Harness) -
     h.worker.drain()
     [reminder] = reminders(h)
     assert "delivery address" in reminder  # asks for the next thing, not the old one
+
+
+def test_the_default_list_hides_replaced_plans_and_shows_what_is_waiting_first(
+    followups: Harness,
+) -> None:
+    h = followups
+    open_cart(h)
+    h.say("Asha Rao")  # replaces the first plan
+    h.clock.advance(minutes=121)
+    h.worker.drain()  # the second plan's first reminder is sent
+
+    info = h.client.get("/local/followups").json()
+    assert info["counts"] == {"cancelled": 2, "done": 1, "pending": 1}
+    assert [(e["status"], e["stage"]) for e in info["entries"]] == [("pending", 2), ("done", 1)]
+    assert len(entries(h)) == 4  # nothing is lost; the cancelled ones are one flag away
+
+
+def test_replaced_plans_cannot_push_a_waiting_reminder_off_the_list(tmp_path: Path) -> None:
+    db = Database(f"sqlite:///{tmp_path / 's.db'}")
+    db.migrate([scheduler.SCHEMA])
+    now = datetime(2026, 12, 17, 5, 0, tzinfo=UTC)
+    with db.transaction() as conn:
+        scheduler.schedule(conn, "k", "quiet", "waiting", 1, now + timedelta(hours=2), {}, now)
+        for n in range(20):  # a chatty customer re-plans on every message
+            scheduler.schedule(conn, "k", "chatty", f"c{n}", 1, now, {}, now)
+            scheduler.cancel_pending(conn, "k", "chatty", "customer_active", now)
+        for include in (False, True):
+            top = scheduler.list_entries(conn, limit=3, include_cancelled=include)[0]
+            assert (top["subject"], top["status"]) == ("quiet", "pending")
+        assert len(scheduler.list_entries(conn, limit=3)) == 1
 
 
 def test_a_confirmed_order_is_not_reminded(followups: Harness) -> None:
