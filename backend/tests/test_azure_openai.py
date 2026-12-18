@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
 
-from conftest import make_settings
+from conftest import ADMIN, LOCAL, make_settings
 from salesagent import lead_core
 from salesagent.agent_runtime import AgentRuntime
 from salesagent.config import Settings
@@ -259,10 +259,10 @@ def test_voice_turn_runs_the_same_agent_and_returns_speech(tmp_path: Path) -> No
     app = create_app(
         make_settings(tmp_path), adapters={}, gateways=Gateways(FakeLlmGateway(), voice)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url=LOCAL) as client:
         response = client.post(
             "/local/voice/turn", params={"phone": "919811112222"}, content=b"RIFFaudio",
-            headers={"Content-Type": "audio/wav"},
+            headers={"Content-Type": "audio/wav", **ADMIN},
         )  # fmt: skip
         assert response.status_code == 200, response.text
         body = response.json()
@@ -271,7 +271,9 @@ def test_voice_turn_runs_the_same_agent_and_returns_speech(tmp_path: Path) -> No
         assert "₹" not in body["spoken_text"] and "DEC-" not in body["spoken_text"]
         assert body["audio_content_type"] == "audio/mpeg"
         assert body["audio_base64"] == "SUQzc3BlZWNo"
-        history = client.get("/local/conversations/919811112222").json()
+        [thread] = client.get("/local/conversations").json()
+        assert thread["phone"] == "******2222"
+        history = client.get(f"/local/conversations/{thread['id']}").json()["messages"]
         assert [(m["direction"], m["status"]) for m in history] == [
             ("in", "received"),
             ("out", "spoken"),
@@ -280,10 +282,10 @@ def test_voice_turn_runs_the_same_agent_and_returns_speech(tmp_path: Path) -> No
 
 def test_voice_turn_reports_when_voice_is_not_configured(tmp_path: Path) -> None:
     app = create_app(make_settings(tmp_path), adapters={})
-    with TestClient(app) as client:
+    with TestClient(app, base_url=LOCAL) as client:
         response = client.post(
             "/local/voice/turn", params={"phone": "919811112222"}, content=b"x",
-            headers={"Content-Type": "audio/wav"},
+            headers={"Content-Type": "audio/wav", **ADMIN},
         )  # fmt: skip
     assert response.status_code == 501
 

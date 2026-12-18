@@ -345,6 +345,85 @@ class Replies:
             "payment ke sawaalon ke jawab de sakta hoon, ya order dene mein madad kar sakta hoon.",
         )
 
+    def opt_out(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Understood. We won't send you any more reminders. You can still message us any time, and send START if you'd like reminders again.",
+            "ठीक है। हम आपको अब रिमाइंडर नहीं भेजेंगे। आप कभी भी हमें संदेश भेज सकते हैं, और रिमाइंडर दोबारा चाहिए तो START लिखें।",
+            "Theek hai. Hum aapko ab reminder nahi bhejenge. Aap kabhi bhi hamein message kar sakte hain, aur reminder dobara chahiye to START likhein.",
+        )
+
+    def opt_in(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Done. You'll get order reminders from us again. Reply STOP any time to stop them.",
+            "हो गया। आपको हमसे ऑर्डर रिमाइंडर फिर मिलेंगे। रोकने के लिए कभी भी STOP लिखें।",
+            "Ho gaya. Aapko hamse order reminder phir milenge. Rokne ke liye kabhi bhi STOP likhein.",
+        )
+
+    def followup_params(
+        self, order: Order, name: str | None, lang: Language
+    ) -> tuple[str, str, str]:
+        """The three values of the cart_reminder template: who, what is in the cart, how much."""
+        items = self._line_name(order.lines[0], lang)
+        extra = len(order.lines) - 1
+        if extra:
+            items += _pick(lang, f" and {extra} more", f" और {extra} और", f" aur {extra} aur")
+        who = name or _pick(lang, "there", "जी", "ji")
+        return who, items, inr(self._shipping_totals(order).subtotal)
+
+    def followup(
+        self,
+        order: Order,
+        name: str | None,
+        has_address: bool,
+        has_pincode: bool,
+        step: str,
+        stage: int,
+        lang: Language,
+    ) -> str:
+        """A reminder about an open cart, ending with the one thing needed to finish the order."""
+        b = self._c.business_name
+        subtotal = inr(self._shipping_totals(order).subtotal)
+        items = self._line_name(order.lines[0], lang)
+        extra = len(order.lines) - 1
+        if extra:
+            items += _pick(lang, f" and {extra} more", f" और {extra} और", f" aur {extra} aur")
+        hello = f" {name}" if name else ""
+        if stage <= 1:
+            head = _pick(
+                lang,
+                f"{b} (AI assistant): Hi{hello}, you left {items} in your cart ({subtotal}).",
+                f"{b} (AI असिस्टेंट): नमस्ते{hello}, आपके कार्ट में {items} रह गया है ({subtotal})।",
+                f"{b} (AI assistant): Namaste{hello}, aapke cart mein {items} reh gaya hai ({subtotal}).",
+            )
+        else:
+            head = _pick(
+                lang,
+                f"{b} (AI assistant): Just checking in. {items} ({subtotal}) is still in your cart.",
+                f"{b} (AI असिस्टेंट): बस याद दिला रहे हैं। {items} ({subtotal}) अभी भी आपके कार्ट में है।",
+                f"{b} (AI assistant): Bas yaad dila rahe hain. {items} ({subtotal}) abhi bhi aapke cart mein hai.",
+            )
+        if step == "collecting_name":
+            ask = self.ask_name(lang)
+        elif step == "collecting_address":
+            ask = (
+                self.ask_pincode(lang)
+                if has_address and not has_pincode
+                else self.ask_address(name or "", lang)
+            )
+        elif step == "awaiting_confirmation":
+            ask = self.ask_confirm(lang)
+        else:
+            ask = self.ask_change(lang)
+        stop = _pick(
+            lang,
+            "Reply STOP to stop these reminders.",
+            "ये रिमाइंडर बंद करने के लिए STOP लिखें।",
+            "Ye reminder band karne ke liye STOP likhein.",
+        )
+        return f"{head}\n{ask}\n{stop}"
+
     def unsupported(self, lang: Language) -> str:
         return _pick(
             lang,

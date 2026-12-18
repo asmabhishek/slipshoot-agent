@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -12,6 +13,7 @@ from fastapi.responses import PlainTextResponse
 from salesagent.container import Container
 from salesagent.ingestion import CaptureResult, capture_whatsapp
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks/whatsapp", tags=["webhooks"])
 
 MAX_BODY_BYTES = 1_000_000
@@ -56,6 +58,12 @@ async def receive(request: Request) -> dict[str, int]:
             return capture_whatsapp(conn, body, signature, secret.get_secret_value())
 
     result = await run_in_threadpool(capture)
+    if result.rejected:
+        logger.warning("webhook rejected reason=%s size=%d", result.rejected, len(body))
+    else:
+        logger.info(
+            "webhook captured accepted=%d duplicates=%d", result.accepted, result.duplicates
+        )
     if result.rejected == "invalid_signature":
         raise HTTPException(status_code=401, detail="Invalid signature")
     if result.rejected == "malformed":

@@ -1,3 +1,24 @@
 # Portal
 
-Minimal read-only Next.js portal, planned inside the walking skeleton (FND-PLT-9, slice 6).
+Minimal Next.js portal for local development (FND-PLT-9, slice 6). There is **no sign-in yet** (FND-SEC-1/2), so it only works against a local backend with `SALESAGENT_ENV=local`.
+
+```powershell
+scripts\run.ps1      # backend on http://127.0.0.1:8000
+scripts\portal.ps1   # portal on http://127.0.0.1:3000
+```
+
+## What it shows and does
+
+- **Conversations and transcripts.** Phone numbers are masked (`******3210`); conversations are opened by id, never by phone number.
+- **Confirmed orders** with lines, delivery fee and the pay-on-delivery note.
+- **Queue and failures.** Job counts, dead letters with their last error, and quarantined webhook events. Dead jobs can be replayed one by one or all at once. Authentic but malformed events can be replayed after a parser fix; events with a bad signature were never stored, so they cannot be replayed.
+- **Kill switches** for all sending (`global`) or one channel (`channel:whatsapp`). A switch can only stop sending: configuration still decides what may ever be sent. Inbound messages keep being captured. Replies denied while a switch is on are not sent later; replay does not cover them.
+- **Cart follow-ups.** The reminder plan (due time, stage, sent, skipped or cancelled and why), the cadence and contact hours, and who approved the rules. Reminders appear in transcripts labelled "agent reminder".
+- **Consent evidence** under each transcript: what permission exists for the customer, for which purpose, and the pointer to the evidence.
+- **Audit trail** of the latest actions (kill switches, replays, order confirmations, denied sends, opt-outs).
+
+## How it talks to the backend
+
+The browser only calls the portal's own origin. `next.config.mjs` forwards `/api/backend/*` to `${BACKEND_URL}/local/*` (default `http://127.0.0.1:8000`), so the backend needs no CORS. The backend's `/local` API refuses requests whose `Host` is not loopback (DNS rebinding) and requires `X-Local-Admin: 1` on every state-changing request, which a web page on another origin cannot send. This is protection from other web pages, not authentication.
+
+Next.js telemetry is disabled in `scripts\portal.ps1`. TypeScript is pinned to 5.9 because Next.js type-checks through the TypeScript JavaScript API.

@@ -6,7 +6,6 @@ never prints the key. Voice is checked only when its deployments are set.
 
 from __future__ import annotations
 
-import sys
 from urllib.parse import urlparse
 
 from salesagent.config import get_settings
@@ -29,7 +28,9 @@ def main() -> int:
             print(f"TEXT  {sample!r} -> {result}")
         voice = gateways.voice
         if voice and settings.azure_openai_speech_deployment:
-            audio = voice.synthesize("Hello. Which vase would you like, the small or the large one?")
+            audio = voice.synthesize(
+                "Hello. Which vase would you like, the small or the large one?"
+            )
             print(f"VOICE speech ok: {len(audio.data)} bytes of {audio.content_type}")
             if settings.azure_openai_transcribe_deployment:
                 heard = voice.transcribe(audio.data, "check.mp3", audio.content_type, "en")
@@ -46,5 +47,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     raise SystemExit(main())

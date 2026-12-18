@@ -27,3 +27,11 @@ def record(
         "INSERT INTO audit_event (at, actor, action, subject, detail) VALUES (?, ?, ?, ?, ?)",
         (datetime.now(UTC).isoformat(), actor, action, subject, detail),
     )
+
+
+def recent(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, str]]:
+    rows = conn.execute(
+        "SELECT at, actor, action, subject, detail FROM audit_event ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]

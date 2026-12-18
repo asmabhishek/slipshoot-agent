@@ -1,18 +1,37 @@
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from salesagent import audit, handover_tasks, ingestion, lead_core
+from salesagent import agent_runtime, audit, handover_tasks, ingestion, lead_core, scheduler
 from salesagent.agent_runtime import AgentRuntime
-from salesagent.contact_policy import Denied, PolicyEngine
+from salesagent.contact_policy import (
+    SERVICE,
+    Denied,
+    PolicyEngine,
+    TemplateUse,
+    consent_history,
+    current_consent,
+    record_consent,
+    record_contact,
+)
+from salesagent.conversation_flow.followups import (
+    CART_FOLLOWUP,
+    FOLLOWUP_SCHEMA,
+    FollowupConfig,
+    plan_followups,
+)
 from salesagent.dispatcher import Dispatcher
 from salesagent.llm_gateway import SpokenAudio, VoiceGateway, spoken_text
-from salesagent.persistence import Database
+from salesagent.persistence import Database, Migration
 
-SCHEMA = """
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS conversation (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lead_id INTEGER NOT NULL UNIQUE,
@@ -32,8 +51,31 @@ CREATE TABLE IF NOT EXISTS message (
     created_at TEXT NOT NULL
 );
 """
+    + FOLLOWUP_SCHEMA
+    + """
+CREATE TABLE IF NOT EXISTS message_template (
+    message_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    language TEXT NOT NULL,
+    params TEXT NOT NULL
+);
+"""
+)
+
+MIGRATIONS = (
+    Migration(
+        2,
+        "message.purpose: record what each message is for instead of guessing",
+        """
+ALTER TABLE message ADD COLUMN purpose TEXT NOT NULL DEFAULT 'reply';
+UPDATE message SET purpose = 'followup' WHERE direction = 'out' AND in_reply_to IS NULL;
+""",
+    ),
+)
 
 CHANNEL = "whatsapp"
+
+logger = logging.getLogger(__name__)
 
 # Delivery statuses only move forward; a late or replayed webhook cannot move one backward.
 _RANK = {"pending": 0, "denied": 0, "sent": 1, "delivered": 2, "read": 3}
@@ -65,6 +107,20 @@ def _ensure_conversation(conn: sqlite3.Connection, lead_id: int, channel: str, n
     return int(row["id"])
 
 
+def _customer_has_been_answered(conn: sqlite3.Connection, conversation_id: int) -> bool:
+    """True once at least one of our replies has really reached the customer."""
+    row = conn.execute(
+        "SELECT 1 FROM message WHERE conversation_id = ? AND direction = 'out' "
+        "AND status IN ('sent', 'delivered', 'read', 'spoken') LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _parse(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
 class ConversationFlow:
     def __init__(
         self,
@@ -73,12 +129,16 @@ class ConversationFlow:
         policy: PolicyEngine,
         dispatcher: Dispatcher,
         voice: VoiceGateway | None = None,
+        followups: FollowupConfig | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._db = db
         self._agent = agent
         self._policy = policy
         self._dispatcher = dispatcher
         self._voice = voice
+        self._followups = followups or FollowupConfig()
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     def handle_whatsapp_event(self, payload: dict[str, Any]) -> None:
         """Job handler for one captured WhatsApp event. Safe to run again after a failure."""
@@ -103,7 +163,8 @@ class ConversationFlow:
         sent_at = datetime.fromtimestamp(int(message["timestamp"]), UTC)
         is_text = message.get("type") == "text"
         text = str(message["text"]["body"]) if is_text else None
-        now = datetime.now(UTC).isoformat()
+        moment = self._clock()
+        now = moment.isoformat()
 
         # Phase 1 (short transaction): record the inbound message and see what the model must read.
         with self._db.transaction() as conn:
@@ -122,6 +183,12 @@ class ConversationFlow:
             inbound_id = conn.execute(
                 "SELECT id FROM message WHERE provider_message_id = ?", (message["id"],)
             ).fetchone()["id"]
+            if current_consent(conn, phone, SERVICE) is None:
+                # A message from the customer is permission to answer it, and nothing broader.
+                record_consent(
+                    conn, phone, CHANNEL, SERVICE, "granted", "inbound_message",
+                    f"message:{message['id']}", moment,
+                )  # fmt: skip
             replied = conn.execute(
                 "SELECT id FROM message WHERE in_reply_to = ?", (inbound_id,)
             ).fetchone()
@@ -148,6 +215,7 @@ class ConversationFlow:
                     lead_id=lead.id,
                     text=text,
                     understanding=understanding,
+                    introduced=_customer_has_been_answered(conn, conversation_id),
                 )
                 outbound_id = int(
                     conn.execute(
@@ -159,6 +227,9 @@ class ConversationFlow:
                 )
                 if reply.handover_reason:
                     handover_tasks.create_task(conn, lead.id, "handover", reply.handover_reason)
+                plan_followups(
+                    conn, self._followups, conversation_id, phone, inbound_id, reply, moment
+                )
         self._deliver(outbound_id)
 
     def voice_turn(
@@ -194,6 +265,7 @@ class ConversationFlow:
                 lead_id=lead.id,
                 text=transcript,
                 understanding=understanding,
+                introduced=_customer_has_been_answered(conn, conversation_id),
             )
             conn.execute(
                 "INSERT INTO message (conversation_id, direction, in_reply_to, body, status, "
@@ -205,7 +277,11 @@ class ConversationFlow:
         spoken = spoken_text(reply.text, reply.language)
         return VoiceTurnResult(transcript, reply.text, spoken, self._voice.synthesize(spoken))
 
-    def _deliver(self, outbound_id: int) -> None:
+    def _deliver(self, outbound_id: int, purpose: str = "reply") -> str:
+        """Asks policy, then sends. Returns 'sent', 'failed', 'denied:<why>' or 'already:<status>'.
+
+        Raises DeliveryRetry when the provider is temporarily unavailable.
+        """
         with self._db.transaction() as conn:
             row = conn.execute(
                 "SELECT m.body, m.status, c.last_inbound_at, l.phone FROM message m "
@@ -214,11 +290,34 @@ class ConversationFlow:
                 (outbound_id,),
             ).fetchone()
             if row["status"] != "pending":
-                return
+                return f"already:{row['status']}"
+            recipient = str(row["phone"])
             last_inbound = (
                 datetime.fromisoformat(row["last_inbound_at"]) if row["last_inbound_at"] else None
             )
-            decision = self._policy.decide(conn, CHANNEL, row["phone"], row["body"], last_inbound)
+            template_row = conn.execute(
+                "SELECT name, language, params FROM message_template WHERE message_id = ?",
+                (outbound_id,),
+            ).fetchone()
+            template = (
+                TemplateUse(
+                    template_row["name"],
+                    template_row["language"],
+                    tuple(json.loads(template_row["params"])),
+                )
+                if template_row
+                else None
+            )
+            decision = self._policy.decide(
+                conn,
+                CHANNEL,
+                row["phone"],
+                row["body"],
+                last_inbound,
+                self._clock(),
+                purpose,
+                template,
+            )
             if isinstance(decision, Denied):
                 conn.execute(
                     "UPDATE message SET status = 'denied', error = ? WHERE id = ?",
@@ -227,9 +326,15 @@ class ConversationFlow:
                 audit.record(
                     conn, "policy", "outbound.denied", f"message:{outbound_id}", decision.reason
                 )
-                return
+                logger.warning("outbound denied message=%s reason=%s", outbound_id, decision.reason)
+                return f"denied:{decision.reason}"
+            if decision.kind == "template":  # show what the customer will actually receive
+                conn.execute(
+                    "UPDATE message SET body = ? WHERE id = ?", (decision.body, outbound_id)
+                )
         result = self._dispatcher.dispatch(decision)
         if not result.ok and result.retryable:
+            logger.warning("outbound will retry message=%s error=%s", outbound_id, result.error)
             raise DeliveryRetry(result.error or "Provider unavailable")
         with self._db.transaction() as conn:
             if result.ok:
@@ -237,11 +342,123 @@ class ConversationFlow:
                     "UPDATE message SET status = 'sent', provider_message_id = ? WHERE id = ?",
                     (result.provider_message_id, outbound_id),
                 )
+                logger.info("outbound sent message=%s purpose=%s", outbound_id, purpose)
+                record_contact(conn, recipient, purpose, self._clock())
+                return "sent"
+            conn.execute(
+                "UPDATE message SET status = 'failed', error = ? WHERE id = ?",
+                (result.error, outbound_id),
+            )
+            logger.warning("outbound failed message=%s error=%s", outbound_id, result.error)
+            return "failed"
+
+    def handle_schedule_due(self, payload: dict[str, Any]) -> None:
+        """Job handler for a scheduled entry that has come due. Safe to run again."""
+        with self._db.transaction() as conn:
+            entry = scheduler.get(conn, int(payload["entry_id"]))
+        if entry is None or entry.status != "enqueued":
+            return
+        if entry.kind != CART_FOLLOWUP:
+            with self._db.transaction() as conn:
+                scheduler.finish(conn, entry.id, "skipped", "unknown_kind", self._clock())
+            return
+        self._cart_followup(entry)
+
+    def _cart_followup(self, entry: scheduler.Entry) -> None:
+        """Sends one reminder, but only if everything is still true *now*: nothing planned earlier
+        is trusted (FR-FU-4, FND-PLT-5)."""
+        moment = self._clock()
+        conversation_id = int(entry.payload["conversation_id"])
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT c.lead_id, c.last_inbound_at, l.phone FROM conversation c "
+                "JOIN lead l ON l.id = c.lead_id WHERE c.id = ?",
+                (conversation_id,),
+            ).fetchone()
+            attempt = conn.execute(
+                "SELECT message_id FROM followup_attempt WHERE entry_id = ?", (entry.id,)
+            ).fetchone()
+            if attempt:  # a retry after a provider hiccup: resume, never send a second reminder
+                message_id = int(attempt["message_id"])
             else:
-                conn.execute(
-                    "UPDATE message SET status = 'failed', error = ? WHERE id = ?",
-                    (result.error, outbound_id),
+                latest = conn.execute(
+                    "SELECT MAX(id) AS id FROM message "
+                    "WHERE conversation_id = ? AND direction = 'in'",
+                    (conversation_id,),
+                ).fetchone()["id"]
+                skip = self._followup_skip_reason(conn, entry, row, latest, moment)
+                if skip is not None:
+                    status, reason = skip
+                    scheduler.finish(conn, entry.id, status, reason, moment)
+                    logger.info("followup %s entry=%s reason=%s", status, entry.id, reason)
+                    return
+                content = self._agent.followup_text(
+                    conn, conversation_id, row["lead_id"], entry.stage
                 )
+                if content is None:
+                    scheduler.finish(conn, entry.id, "skipped", "no_open_cart", moment)
+                    return
+                use = TemplateUse(content.template, content.template_language, content.params)
+                denied = self._policy.evaluate(
+                    conn,
+                    CHANNEL,
+                    row["phone"],
+                    _parse(row["last_inbound_at"]),
+                    "followup",
+                    moment,
+                    use,
+                )
+                if denied and denied.retry_at:  # e.g. night time: try again when contact hours open
+                    scheduler.reschedule(conn, entry.id, denied.retry_at, moment)
+                    logger.info("followup rescheduled entry=%s reason=%s", entry.id, denied.reason)
+                    return
+                if denied:
+                    scheduler.finish(conn, entry.id, "skipped", denied.reason, moment)
+                    audit.record(
+                        conn, "policy", "followup.skipped", f"entry:{entry.id}", denied.reason
+                    )
+                    logger.info("followup skipped entry=%s reason=%s", entry.id, denied.reason)
+                    return
+                message_id = int(
+                    conn.execute(
+                        "INSERT INTO message (conversation_id, direction, body, status, "
+                        "purpose, created_at) VALUES (?, 'out', ?, 'pending', 'followup', ?)",
+                        (conversation_id, content.text, moment.isoformat()),
+                    ).lastrowid
+                    or 0
+                )
+                # Kept so a retry can still fall back to the template if the window has closed.
+                conn.execute(
+                    "INSERT INTO message_template (message_id, name, language, params) "
+                    "VALUES (?, ?, ?, ?)",
+                    (message_id, use.name, use.language, json.dumps(use.params)),
+                )
+                conn.execute(
+                    "INSERT INTO followup_attempt (entry_id, message_id) VALUES (?, ?)",
+                    (entry.id, message_id),
+                )
+        outcome = self._deliver(message_id, purpose="followup")
+        with self._db.transaction() as conn:
+            if outcome in ("sent",) or outcome.startswith("already:"):
+                scheduler.finish(conn, entry.id, "done", f"message:{message_id}", self._clock())
+            else:
+                scheduler.finish(conn, entry.id, "skipped", outcome, self._clock())
+
+    def _followup_skip_reason(
+        self,
+        conn: sqlite3.Connection,
+        entry: scheduler.Entry,
+        row: sqlite3.Row | None,
+        latest_inbound: int | None,
+        moment: datetime,
+    ) -> tuple[str, str] | None:
+        if row is None:
+            return ("cancelled", "no_conversation")
+        if latest_inbound != entry.payload.get("inbound_id"):
+            return ("cancelled", "customer_replied")  # they wrote after this was planned
+        if moment - entry.due_at > self._followups.max_late:
+            return ("skipped", "stale")  # found long after it was due, e.g. after an outage
+        return None
 
     def _apply_status(self, status: dict[str, Any]) -> None:
         new = str(status["status"])
@@ -266,11 +483,52 @@ class ConversationFlow:
                 )
 
 
-def transcript(conn: sqlite3.Connection, phone: str) -> list[dict[str, Any]]:
+def list_conversations(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+    """Newest activity first. Phone numbers are masked; the last message is cut short."""
     rows = conn.execute(
-        "SELECT m.direction, m.body, m.status, m.error, m.created_at FROM message m "
-        "JOIN conversation c ON c.id = m.conversation_id JOIN lead l ON l.id = c.lead_id "
-        "WHERE l.phone = ? ORDER BY m.id",
-        (lead_core.normalise_phone(phone),),
+        "SELECT c.id, c.channel, l.phone, l.name, "
+        "(SELECT COUNT(*) FROM message WHERE conversation_id = c.id) AS messages, "
+        "m.body AS last_body, m.status AS last_status, m.created_at AS last_at "
+        "FROM conversation c JOIN lead l ON l.id = c.lead_id "
+        "LEFT JOIN message m ON m.id = (SELECT MAX(id) FROM message WHERE conversation_id = c.id) "
+        "ORDER BY m.id DESC LIMIT ?",
+        (limit,),
     ).fetchall()
-    return [dict(row) for row in rows]
+    return [
+        {
+            "id": row["id"],
+            "channel": row["channel"],
+            "phone": lead_core.mask_phone(row["phone"]),
+            "name": row["name"],
+            "step": agent_runtime.conversation_step(conn, row["id"]),
+            "messages": row["messages"],
+            "last_message": (row["last_body"] or "")[:80],
+            "last_status": row["last_status"],
+            "last_at": row["last_at"],
+        }
+        for row in rows
+    ]
+
+
+def conversation_detail(conn: sqlite3.Connection, conversation_id: int) -> dict[str, Any] | None:
+    head = conn.execute(
+        "SELECT c.id, c.channel, l.phone, l.name FROM conversation c "
+        "JOIN lead l ON l.id = c.lead_id WHERE c.id = ?",
+        (conversation_id,),
+    ).fetchone()
+    if head is None:
+        return None
+    messages = conn.execute(
+        "SELECT direction, purpose, body, status, error, created_at FROM message "
+        "WHERE conversation_id = ? ORDER BY id",
+        (conversation_id,),
+    ).fetchall()
+    return {
+        "id": head["id"],
+        "channel": head["channel"],
+        "phone": lead_core.mask_phone(head["phone"]),
+        "name": head["name"],
+        "step": agent_runtime.conversation_step(conn, conversation_id),
+        "consent": consent_history(conn, head["phone"]),
+        "messages": [dict(m) for m in messages],
+    }

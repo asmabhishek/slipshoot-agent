@@ -161,6 +161,7 @@ test("starts from environment defaults and can send statuses automatically", asy
   }));
   const url = await start(t, createSimulator(createProviders({
     SIM_WEBHOOK_URL: `${callback}/hooks`, SIM_APP_SECRET: "env-secret", SIM_ACCESS_TOKEN: "env-token", SIM_AUTO_STATUS: "1",
+    SIM_TEMPLATES: "hello_world/en_US cart_reminder/en cart_reminder/hi",
   })));
   const settings = (await (await fetch(`${url}/sim/whatsapp/state`)).json()).config;
   assert.equal(settings.webhook, `${callback}/hooks`);
@@ -176,6 +177,25 @@ test("starts from environment defaults and can send statuses automatically", asy
   for (let i = 0; i < 50 && received.length < 4; i++) await new Promise((resolve) => setTimeout(resolve, 20));
   const statuses = received.flatMap((payload) => eventValue(payload).statuses ?? []).map(({ status }) => status);
   assert.deepEqual(statuses, ["sent", "delivered", "read"]);
+});
+
+test("takes approved templates from the environment and sends them without an open window", async (t) => {
+  const url = await start(t, createSimulator(createProviders({
+    SIM_ACCESS_TOKEN: "env-token", SIM_TEMPLATES: "hello_world/en_US cart_reminder/en cart_reminder/hi",
+  })));
+  const settings = (await (await fetch(`${url}/sim/whatsapp/state`)).json()).config;
+  assert.equal(settings.templates, "hello_world/en_US cart_reminder/en cart_reminder/hi");
+
+  const template = (language) => ({ messaging_product: "whatsapp", to: phone, type: "template",
+    template: { name: "cart_reminder", language: { code: language },
+      components: [{ type: "body", parameters: [{ type: "text", text: "Asha" }] }] } });
+  const post = (body) => fetch(`${url}${sendPath}`, { method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer env-token" }, body: JSON.stringify(body) });
+  // No prospect has written, so there is no 24-hour window: only a template can go out.
+  assert.equal((await post(template("hi"))).status, 200);
+  assert.equal((await post(template("fr"))).status, 400);
+  assert.equal((await post({ messaging_product: "whatsapp", to: phone, type: "text", text: { body: "hi" } })).status, 400);
+  assert.throws(() => createProviders({ SIM_TEMPLATES: "Not A Template" }), /SIM_TEMPLATES/);
 });
 
 test("refuses external callbacks, does not follow redirects, and blocks cross-origin controls", async (t) => {

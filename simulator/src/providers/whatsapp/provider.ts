@@ -52,6 +52,7 @@ export interface WhatsAppDefaults {
   accessToken: string;
   verifyToken: string;
   autoStatus: 0 | 1;
+  templates: string;
 }
 
 export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {}): ChannelProvider {

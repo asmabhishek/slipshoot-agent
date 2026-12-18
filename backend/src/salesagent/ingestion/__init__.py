@@ -9,6 +9,8 @@ from salesagent.ingestion.capture import (
     CaptureResult,
     capture_whatsapp,
     get_raw_event,
+    list_quarantine,
+    replay_quarantined,
     verify_signature,
 )
 
@@ -18,5 +20,7 @@ __all__ = [
     "CaptureResult",
     "capture_whatsapp",
     "get_raw_event",
+    "list_quarantine",
+    "replay_quarantined",
     "verify_signature",
 ]

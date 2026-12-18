@@ -9,6 +9,8 @@ from salesagent.outbox_queue.jobs import (
     count_by_status,
     enqueue,
     fail,
+    list_dead,
+    requeue_dead,
 )
 
 __all__ = [
@@ -20,4 +22,6 @@ __all__ = [
     "count_by_status",
     "enqueue",
     "fail",
+    "list_dead",
+    "requeue_dead",
 ]

@@ -25,6 +25,8 @@ Intent = Literal[
     "human",
     "cancel",
     "thanks",
+    "opt_out",
+    "opt_in",
     "other",
 ]
 Topic = Literal["delivery", "returns", "payment"]

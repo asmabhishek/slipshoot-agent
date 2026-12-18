@@ -106,6 +106,13 @@ _BROWSE = (
     "show all", "kya kya", "dikhao", "dikhaiye", "दिखाओ", "दिखाइए", "दिखाएं", "options", "list",
     "collection", "range", "browse", "सब कुछ",
 )  # fmt: skip
+_OPT_OUT = (
+    "stop", "unsubscribe", "opt out", "optout", "do not message", "don't message", "dont message",
+    "do not contact", "mat bhejo", "message mat", "band karo", "बंद करो", "मैसेज मत", "संदेश न भेजें",
+    "मैसेज न भेजें",
+)  # fmt: skip
+_OPT_IN_WORDS = {"start", "subscribe", "resume", "शुरू", "शुरु"}
+_OPT_IN_FILLER = {"please", "again", "reminders", "करें", "karo", "kijiye", "हाँ", "haan"}
 _THANKS = ("thank", "thanks", "shukriya", "dhanyavaad", "धन्यवाद", "शुक्रिया", "bye", "alvida")
 _GREETING = {"hi", "hii", "hello", "hey", "namaste", "namaskar", "नमस्ते", "नमस्कार", "hlo"}
 
@@ -167,6 +174,10 @@ class FakeLlmGateway:
             return result("provide_details", pincode=pincode)
         if _has(lowered, _HUMAN):
             return result("human")
+        if _has(lowered, _OPT_OUT):
+            return result("opt_out")
+        if words and set(words) & _OPT_IN_WORDS and set(words) <= _OPT_IN_WORDS | _OPT_IN_FILLER:
+            return result("opt_in")
         if _has(lowered, _REMOVE):
             return result("remove_item")
         if _has(lowered, _CANCEL):
@@ -248,7 +259,8 @@ class FakeLlmGateway:
                     extra = {"address": text, "pincode": pincode} if found_address else {}
                     return {"name": _title(found.group("n")), **extra}
             few_words = 0 < len(text.split()) <= 4
-            if few_words and not wants_to_add and not re.search(r"\d", text):
+            is_greeting = bool(set(_WORD.findall(text.lower())) & (_GREETING | _OPT_IN_WORDS))
+            if few_words and not wants_to_add and not is_greeting and not re.search(r"\d", text):
                 return {"name": _title(text)}
             return None
         labelled = _ADDRESS_LABEL.search(text)

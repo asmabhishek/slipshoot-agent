@@ -54,6 +54,11 @@ def normalise_phone(value: str) -> str:
     return "".join(ch for ch in value if ch.isdigit())
 
 
+def mask_phone(phone: str) -> str:
+    """For screens and lists: hides all but the last four digits."""
+    return f"******{phone[-4:]}"
+
+
 def upsert_whatsapp_lead(
     conn: sqlite3.Connection,
     phone: str,

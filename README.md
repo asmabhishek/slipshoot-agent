@@ -11,7 +11,7 @@ Local-first build of the AI Sales Agent core engine. Requirements and architectu
 |---|---|
 | `backend/` | Python modular monolith (FastAPI). Modules and their allowed dependencies are defined in `backend/pyproject.toml` (import-linter contracts). |
 | [`simulator/`](./simulator/README.md) | Local channel simulators with a browser UI. WhatsApp Cloud API first (FND-PLT-10); other channels plug in as providers. |
-| `portal/` | Minimal read-only portal (Next.js), not built yet. |
+| [`portal/`](./portal/README.md) | Minimal Next.js portal (local only, no sign-in yet): conversations, orders, queue and dead letters with replay, kill switches, audit trail. |
 | `scripts/` | Windows PowerShell helpers. |
 | `specs/`, `docs/` | Requirements, stories, architecture. |
 
@@ -24,14 +24,16 @@ scripts\setup.ps1      # creates backend\.venv, installs dependencies, creates/u
 scripts\check.ps1      # format, lint, types, import boundaries, tests
 scripts\run.ps1        # starts the API on http://127.0.0.1:8000 (GET /health)
 scripts\simulator.ps1  # starts the WhatsApp simulator on http://127.0.0.1:4174, wired to the API
+scripts\portal.ps1     # starts the portal on http://127.0.0.1:3000 (start the API first)
+scripts\migrate.ps1    # shows which database changes are applied (add "migrate" to apply pending ones)
 ```
 
 ## Try the sales agent locally
 
-1. Run `scripts\setup.ps1`, then start `scripts\run.ps1` and `scripts\simulator.ps1` in two terminals.
+1. Run `scripts\setup.ps1`, then start `scripts\run.ps1`, `scripts\simulator.ps1` and `scripts\portal.ps1` in three terminals.
 2. Open <http://127.0.0.1:4174>, choose **WhatsApp Business**, and click **Verify saved callback**. The webhook URL and test secrets are already filled in from `backend\.env`.
 3. Send enquiries as a customer, in English, Hindi (Devanagari) or Hinglish, for example `I want a vase`. The agent replies in the chat panel and asks for size, name and delivery address. After the summary, reply `yes` to confirm the order (pay on delivery).
-4. Inspect results at <http://127.0.0.1:8000/local/orders>, `/local/conversations/<phone>` and `/local/queue` (local environment only).
+4. Watch it in the portal at <http://127.0.0.1:3000>: conversations and transcripts, confirmed orders, queue health, kill switches and the audit trail. The same data is available as JSON under `http://127.0.0.1:8000/local/` (local environment only; see [portal/README.md](./portal/README.md)).
 
 How a message flows: simulator → signed webhook → `ingestion` (verify, store, enqueue) → `worker` → `conversation_flow` → `agent_runtime` (state machine and tools over the `knowledge` catalogue and `orders`) → `contact_policy` (24-hour window, kill switch) → `dispatcher` → WhatsApp adapter → simulator send API.
 
@@ -55,7 +57,37 @@ Settings live in `backend\.env` (created by `scripts\setup.ps1`; the key is left
 After pasting the key, set `SALESAGENT_LLM_PROVIDER=azure_foundry`, run `scripts\check-azure.ps1` to test the connection, then restart `scripts\run.ps1`.
 
 - **Text:** uses the [v1 chat completions API](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle) with strict structured output. Only the customer's message text is sent to the model, never phone numbers, names or order data. Plain yes/no answers and bare numbers are handled by rules without calling the model, and the model can never confirm an order. If Azure is throttled or down, the message stays queued and is retried with backoff.
-- **Voice:** uses the [audio transcriptions and speech operations](https://learn.microsoft.com/azure/foundry/openai/reference) of the deployments above. `POST /local/voice/turn?phone=<number>` with raw audio (for example `Content-Type: audio/wav`) transcribes it, runs the same agent as chat, rewords the reply for speaking (no product codes, `₹` or list numbers) and returns the transcript, the reply text and the reply as base64 audio. A telephony provider for real calls is a separate, later step.
+- **Voice:** uses the [audio transcriptions and speech operations](https://learn.microsoft.com/azure/foundry/openai/reference) of the deployments above. `POST /local/voice/turn?phone=<number>` with raw audio (for example `Content-Type: audio/wav`, plus the `X-Local-Admin: 1` header every `/local` POST needs) transcribes it, runs the same agent as chat, rewords the reply for speaking (no product codes, `₹` or list numbers) and returns the transcript, the reply text and the reply as base64 audio. A telephony provider for real calls is a separate, later step.
+
+## Abandoned-cart follow-ups, consent and templates
+
+When a customer leaves an order unfinished, the agent can send reminders. This is proactive contact, so it is **off by default** and every reminder is re-checked at the moment it would be sent.
+
+| Setting (`backend\.env`) | Meaning |
+|---|---|
+| `SALESAGENT_FOLLOWUP_ENABLED` | Master switch for reminders. |
+| `SALESAGENT_CONTACT_RULES_APPROVED_BY` | Name of the person who approved the contact rules. **Reminders stay off while this is blank.** The example file ships with a "local development (self-approved)" value; replace it with your compliance owner's name once they have signed off (OQ-B01). |
+| `SALESAGENT_FOLLOWUP_DELAYS_MINUTES` | Minutes after the customer's last message, for example `[120, 2880, 7200, 10080]`: a same-day check, then a few attempts over about a week (OQ-B06). Up to 5. |
+| `SALESAGENT_CONTACT_HOURS_START` / `_END` | Reminders only go out in these local hours (default 09:00-21:00, `SALESAGENT_DEFAULT_TIMEZONE`). A reminder due at night waits for the morning. |
+| `SALESAGENT_CONTACT_MAX_FOLLOWUPS_PER_DAY` | Daily cap per customer, counted on messages actually sent. |
+
+For a quick local demo use `[1, 3]` with contact hours `0` to `24`.
+
+- **How it works.** After each customer message the agent plans the reminders for that cart. A customer message replaces the plan; a confirmed order, a handover or STOP cancels it. A due reminder is handed to the normal job queue (so retries, dead letters, replay and the portal all apply) and the policy engine decides again: kill switches, approved rules, opt-out, contact hours, the daily cap and the 24-hour window. Work found long after it was due (for example after an outage, `SALESAGENT_FOLLOWUP_MAX_LATE_MINUTES`, default 6 hours) is dropped rather than sent late, and a backlog is released at a limited rate.
+- **Outside the 24-hour window** WhatsApp allows only an approved template. Templates are in [backend/catalogue/templates.json](./backend/catalogue/templates.json); only those with `"status": "approved"` and exactly the expected number of values can be used. The policy engine picks free text or the template at send time, and the simulator accepts the same templates (`scripts\simulator.ps1` reads that file). Hinglish customers receive the English template, because there is no Latin-script Hindi language code. Replies to a customer message can never use a template to get around a closed window.
+- **Opt-out.** A customer who sends STOP (or "unsubscribe", "mat bhejo", ...) is added to the do-not-contact list and gets a confirmation; START lifts it. Opt-out blocks proactive contact, not replies to a customer who writes again. Phone numbers are stored as plain normalised digits for now; hashing them is a data-protection decision (FND-SEC-4).
+- **Consent evidence** (FR-CON-1) is an append-only history per contact, channel and purpose with a timestamp and a pointer to the evidence (a message id, never message text). A customer's message is evidence for answering it (`service`), nothing broader. Whether reminders about the customer's own open order need explicit opt-in is a legal question that depends on the launch market (OQ-B01) and is not decided here.
+- **Limits.** Reminders to a customer whose 24-hour window has closed need an approved template, and the list of approved templates is the single place to change that. Messages denied while a kill switch is on are not retried later.
+
+## Database changes (migrations)
+
+The database has a shape: tables and the columns in them. When the code needs a new column, every existing database must be changed to match, safely and exactly once. That is what migrations are: numbered change scripts plus a record, inside the database, of which ones have run.
+
+- Each module owns a frozen *baseline* plus numbered migrations in code (for example `conversation_flow.MIGRATIONS`). Add a new migration to change a table; **never edit a baseline or an applied migration** (that is detected and refused).
+- The API applies anything pending when it starts. Each migration runs as one transaction, all or nothing, and a **backup is taken first** in `backend\data\backups\`.
+- A database *newer* than the code is refused, so an old build can't damage migrated data.
+- `scripts\migrate.ps1` shows what is applied; `scripts\migrate.ps1 migrate` applies pending changes by hand.
+- Moving to PostgreSQL later (FND-PLT-1) is expected to adopt Alembic; the migrations are plain SQL, so that is a translation rather than a rewrite.
 
 ## Conventions
 

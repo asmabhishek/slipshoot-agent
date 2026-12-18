@@ -33,14 +33,28 @@ class WhatsAppAdapter:
         self._headers = {"Authorization": f"Bearer {access_token}"}
         self._client = client
 
-    def send_text(self, action: ApprovedAction) -> ProviderResult:
-        payload = {
+    def send(self, action: ApprovedAction) -> ProviderResult:
+        """Sends free text, or the approved template the policy engine chose (any time)."""
+        payload: dict[str, object] = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": action.to,
-            "type": "text",
-            "text": {"body": action.body},
         }
+        if action.kind == "template":
+            payload["type"] = "template"
+            payload["template"] = {
+                "name": action.template,
+                "language": {"code": action.language},
+                "components": [
+                    {
+                        "type": "body",
+                        "parameters": [{"type": "text", "text": value} for value in action.params],
+                    }
+                ],
+            }
+        else:
+            payload["type"] = "text"
+            payload["text"] = {"body": action.body}
         try:
             response = self._client.post(self._url, json=payload, headers=self._headers)
         except httpx.HTTPError as exc:

@@ -44,6 +44,22 @@ class Settings(BaseSettings):
     outbound_enabled: bool = False
     channel_flags: dict[str, bool] = {}
 
+    # Follow-ups are proactive contact, so they stay off until explicitly enabled (FR-CON-3).
+    followup_enabled: bool = False
+    # Minutes after the customer's last message. Defaults follow OQ-B06: a same-day check, then a
+    # few attempts over about a week. Business inputs, not code (FR-FU-7).
+    followup_delays_minutes: list[int] = [120, 2880, 7200, 10080]
+    # Entries found this late (for example after an outage) are skipped, not sent in a burst.
+    followup_max_late_minutes: int = Field(default=360, ge=1)
+    followup_max_per_minute: int = Field(default=30, ge=1)
+    contact_hours_start: int = Field(default=9, ge=0, le=23)
+    contact_hours_end: int = Field(default=21, ge=1, le=24)
+    contact_max_followups_per_day: int = Field(default=1, ge=1)
+    # The named person who approved the contact rules. Follow-ups stay disabled while blank
+    # (FR-CON-3: a rule that is missing or unapproved keeps the activity off).
+    contact_rules_approved_by: str = ""
+    templates_path: Path = Path(__file__).resolve().parents[2] / "catalogue" / "templates.json"
+
     llm_provider: Literal["fake", "azure_foundry"] = "fake"
 
     # Azure OpenAI (Microsoft Foundry). Used when llm_provider is azure_foundry.
@@ -68,6 +84,17 @@ class Settings(BaseSettings):
         except (KeyError, ValueError) as exc:
             raise ValueError(f"Unknown time zone: {value}") from exc
         return value
+
+    @model_validator(mode="after")
+    def _check_followups(self) -> Settings:
+        delays = self.followup_delays_minutes
+        if len(delays) > 5 or any(d < 1 for d in delays) or delays != sorted(set(delays)):
+            raise ValueError(
+                "SALESAGENT_FOLLOWUP_DELAYS_MINUTES must be 5 or fewer increasing positive minutes"
+            )
+        if self.contact_hours_start >= self.contact_hours_end:
+            raise ValueError("SALESAGENT_CONTACT_HOURS_START must be before ..._END")
+        return self
 
     @model_validator(mode="after")
     def _check_azure_openai(self) -> Settings:

@@ -1,0 +1,18 @@
+{
+  "templates": [
+    {
+      "name": "cart_reminder",
+      "language": "en",
+      "category": "utility",
+      "status": "approved",
+      "body": "Griha Sajja Decor (AI assistant): Hi {{1}}, you left {{2}} in your cart ({{3}}). Reply here to complete your order. Reply STOP to stop these reminders."
+    },
+    {
+      "name": "cart_reminder",
+      "language": "hi",
+      "category": "utility",
+      "status": "approved",
+      "body": "Griha Sajja Decor (AI असिस्टेंट): नमस्ते {{1}}, आपके कार्ट में {{2}} रह गया है ({{3}})। ऑर्डर पूरा करने के लिए यहीं जवाब दें। ये रिमाइंडर बंद करने के लिए STOP लिखें।"
+    }
+  ]
+}

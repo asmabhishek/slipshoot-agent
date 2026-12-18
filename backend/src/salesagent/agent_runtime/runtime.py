@@ -10,11 +10,12 @@ Owns: agent_state, agent_run, tool_call.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
-from salesagent import lead_core
+from salesagent import lead_core, orders
 from salesagent.agent_runtime.replies import Replies
 from salesagent.agent_runtime.state import (
     SCHEMA,
@@ -29,11 +30,38 @@ from salesagent.agent_runtime.tools import ToolBox
 from salesagent.knowledge import Catalogue, Product
 from salesagent.llm_gateway import Field, Language, LlmGateway, Understanding, UnderstandRequest
 
-__all__ = ["SCHEMA", "AgentReply", "AgentRuntime"]
+__all__ = [
+    "CART_STEPS",
+    "SCHEMA",
+    "AgentReply",
+    "AgentRuntime",
+    "FollowupContent",
+    "conversation_step",
+]
+
+logger = logging.getLogger(__name__)
+
+
+def conversation_step(conn: sqlite3.Connection, conversation_id: int) -> str:
+    """Where the conversation is in the order flow, for read-only views."""
+    return load_state(conn, conversation_id).step
+
 
 _EXPECTING: dict[str, Field] = {"collecting_name": "name", "collecting_address": "address"}
 _SHOPPING_INTENTS = {"add_item", "product_info", "browse", "other", "greeting"}
 _MAX_OPTIONS = 6
+# Steps where an order is open but unfinished: the cart is worth a reminder.
+CART_STEPS = ("collecting_name", "collecting_address", "awaiting_confirmation", "review")
+
+
+@dataclass(frozen=True)
+class FollowupContent:
+    """One reminder, prepared both ways: free text and the values for an approved template."""
+
+    text: str
+    template: str
+    template_language: str
+    params: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -42,6 +70,7 @@ class AgentReply:
     step: str
     handover_reason: str | None = None
     language: Language = "en"
+    consent_change: Literal["opt_out", "opt_in"] | None = None
 
 
 @dataclass
@@ -55,8 +84,10 @@ class _Turn:
     conn: sqlite3.Connection
     step_before: Step
     pending_in: dict[str, Any] | None
+    introduce: bool = False
     parts: list[str] = field(default_factory=list)
     handover: str | None = None
+    consent_change: Literal["opt_out", "opt_in"] | None = None
 
     def say(self, text: str) -> None:
         self.parts.append(text)
@@ -79,6 +110,32 @@ class AgentRuntime:
         """Calls the model. Slow for a network model, so callers do it outside a transaction."""
         return self._llm.understand(request)
 
+    def followup_text(
+        self, conn: sqlite3.Connection, conversation_id: int, lead_id: int, stage: int
+    ) -> FollowupContent | None:
+        """A cart reminder in the customer's language, or None if there is nothing to remind about.
+
+        Returns the free-text wording (for inside the 24-hour window) and the values for the
+        approved template (for outside it). Which one is sent is the policy engine's decision at
+        send time. Sending changes no state: the customer's reply continues from where they were.
+        """
+        state = load_state(conn, conversation_id)
+        cart = orders.get_draft(conn, lead_id)
+        if cart is None or not cart.lines or state.step not in CART_STEPS:
+            return None
+        lead = lead_core.get_lead(conn, lead_id)
+        lang = state.language or "en"
+        text = self._replies.followup(
+            cart, lead.name, bool(lead.address), bool(lead.pincode), state.step, stage, lang
+        )
+        return FollowupContent(
+            text=text,
+            template="cart_reminder",
+            # Hinglish customers get the English template: there is no Latin-script Hindi code.
+            template_language="hi" if lang == "hi" else "en",
+            params=self._replies.followup_params(cart, lead.name, lang),
+        )
+
     def handle(
         self,
         conn: sqlite3.Connection,
@@ -87,15 +144,21 @@ class AgentRuntime:
         lead_id: int,
         text: str | None,
         understanding: Understanding | None = None,
+        introduced: bool | None = None,
     ) -> AgentReply:
-        """Runs one customer turn. ``text`` is None for non-text messages."""
+        """Runs one customer turn. ``text`` is None for non-text messages.
+
+        ``introduced`` says whether the customer has actually received a reply from us. The caller
+        knows (it owns message delivery); if omitted, a conversation past its first turn counts.
+        """
         state = load_state(conn, conversation_id)
         step_before = state.step
         replies = self._replies
         lang: Language = state.language or "en"
+        introduce = state.is_new if introduced is None else not introduced
         if text is None:
             run_id = start_run(conn, conversation_id, "unsupported", step_before)
-            parts = [replies.intro(lang)] if state.is_new else []
+            parts = [replies.intro(lang)] if introduce else []
             parts.append(replies.unsupported(lang))
             if state.is_new:
                 state.step = "browsing"
@@ -119,6 +182,7 @@ class AgentRuntime:
             conn=conn,
             step_before=step_before,
             pending_in=state.pending,
+            introduce=introduce,
         )
         state.pending = None
         self._run(turn)
@@ -126,18 +190,30 @@ class AgentRuntime:
             state.step = "browsing"
         save_state(conn, state)
         finish_run(conn, run_id, state.step)
-        return AgentReply("\n\n".join(turn.parts), state.step, turn.handover, lang)
+        logger.info(
+            "agent turn run=%s intent=%s step=%s->%s language=%s handover=%s",
+            run_id, understanding.intent, step_before, state.step, lang, bool(turn.handover),
+        )  # fmt: skip
+        return AgentReply(
+            "\n\n".join(turn.parts), state.step, turn.handover, lang, turn.consent_change
+        )
 
     def _run(self, t: _Turn) -> None:
         u, s, r, lang = t.understanding, t.state, self._replies, t.lang
         intent = u.intent
-        if s.is_new:
+        if t.introduce:
             t.say(r.intro(lang))
 
         if intent == "human":
             t.say(r.human(lang))
             t.handover = "Customer asked to speak to a person"
             s.step = "handover"
+        elif intent == "opt_out":
+            t.say(r.opt_out(lang))
+            t.consent_change = "opt_out"
+        elif intent == "opt_in":
+            t.say(r.opt_in(lang))
+            t.consent_change = "opt_in"
         elif intent == "cancel":
             t.tools.clear_cart()
             s.step, s.focus_product_id = "browsing", None

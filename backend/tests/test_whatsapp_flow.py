@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from conftest import PHONE, VERIFY_TOKEN, FakeAdapter, FakeResult, Harness, make_settings
+from conftest import LOCAL, PHONE, VERIFY_TOKEN, FakeAdapter, FakeResult, Harness, make_settings
 from salesagent.main import create_app
 
 
@@ -122,9 +122,29 @@ def test_reply_to_a_message_outside_the_24_hour_window_is_denied(harness: Harnes
 def test_channel_kill_switch_blocks_every_reply(tmp_path: Path) -> None:
     adapter = FakeAdapter()
     settings = make_settings(tmp_path, channel_flags={"whatsapp": False})
-    with TestClient(create_app(settings, adapters={"whatsapp": adapter})) as client:
+    with TestClient(create_app(settings, adapters={"whatsapp": adapter}), base_url=LOCAL) as client:
         harness = Harness(client, adapter)
         harness.signed_post(harness.message("Hi"))
         harness.worker.drain()
         assert adapter.sent == []
         assert harness.transcript()[-1]["error"] == "outbound_disabled"
+
+
+def test_runtime_kill_switch_stops_replies_without_a_restart_and_resumes_when_released(
+    harness: Harness,
+) -> None:
+    from salesagent.contact_policy import set_switch
+
+    db = harness.client.app.state.container.db  # type: ignore[attr-defined]
+    harness.say("Hi")
+    with db.transaction() as conn:
+        set_switch(conn, "global", True, "tester", "incident drill")
+
+    harness.signed_post(harness.message("I want a lamp"))
+    harness.worker.drain()
+    assert len(harness.adapter.sent) == 1  # nothing new went out
+    assert harness.transcript()[-1]["error"] == "kill_switch:global"
+
+    with db.transaction() as conn:
+        set_switch(conn, "global", False, "tester", "")
+    assert "Which one" in harness.say("I need a lamp")  # inbound was captured all along

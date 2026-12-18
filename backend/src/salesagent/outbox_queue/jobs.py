@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from salesagent import audit
 from salesagent.persistence import Database
 
 SCHEMA = """
@@ -98,3 +99,33 @@ def count_by_status(db: Database) -> dict[str, int]:
     with db.transaction() as conn:
         rows = conn.execute("SELECT status, COUNT(*) AS n FROM job GROUP BY status").fetchall()
     return {row["status"]: row["n"] for row in rows}
+
+
+def list_dead(db: Database, limit: int = 50) -> list[dict[str, Any]]:
+    """Jobs that ran out of retries (the dead-letter state), newest first."""
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, attempts, last_error, created_at FROM job "
+            "WHERE status = 'dead' ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def requeue_dead(db: Database, actor: str, job_id: int | None = None) -> int:
+    """Sends dead jobs (one, or all) back to the queue. Handlers are idempotent, so this is safe."""
+    with db.transaction() as conn:
+        cursor = conn.execute(
+            "UPDATE job SET status = 'pending', attempts = 0, available_at = ?, locked_at = NULL "
+            "WHERE status = 'dead' AND (? IS NULL OR id = ?)",
+            (_now().isoformat(), job_id, job_id),
+        )
+        if cursor.rowcount:
+            audit.record(
+                conn,
+                actor,
+                "job.replayed",
+                f"job:{job_id if job_id else 'all'}",
+                f"count={cursor.rowcount}",
+            )
+        return cursor.rowcount

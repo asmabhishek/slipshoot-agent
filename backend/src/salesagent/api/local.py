@@ -1,4 +1,9 @@
-"""Read-only helpers for local development. Mounted only when ENV=local."""
+"""Read and admin endpoints for the local portal. Mounted only when ENV=local.
+
+There is no login yet (FND-SEC-1/2 come later). Instead every route refuses requests whose Host is
+not loopback (DNS rebinding) and every state-changing request must carry ``X-Local-Admin: 1``,
+which a web page on another origin cannot send without a CORS preflight this API never allows.
+"""
 
 from __future__ import annotations
 
@@ -6,37 +11,154 @@ import base64
 import re
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 
-from salesagent import orders, outbox_queue
+from salesagent import audit, ingestion, orders, outbox_queue, scheduler
+from salesagent.config import LOOPBACK_HOSTS
+from salesagent.contact_policy import list_switches, set_switch
 from salesagent.container import Container
-from salesagent.conversation_flow import VoiceUnavailable, transcript
+from salesagent.conversation_flow import (
+    VoiceUnavailable,
+    conversation_detail,
+    list_conversations,
+)
 from salesagent.llm_gateway import LlmError, LlmUnavailable
 
-router = APIRouter(prefix="/local", tags=["local"])
+ACTOR = "portal"  # stand-in until sign-in exists
+ADMIN_HEADER = "x-local-admin"
+
+
+def local_only(request: Request) -> None:
+    if (request.url.hostname or "") not in LOOPBACK_HOSTS:
+        raise HTTPException(status_code=403, detail="Use a loopback address")
+    if request.method not in ("GET", "HEAD") and request.headers.get(ADMIN_HEADER) != "1":
+        raise HTTPException(status_code=403, detail="Missing X-Local-Admin header")
+
+
+router = APIRouter(prefix="/local", tags=["local"], dependencies=[Depends(local_only)])
 
 MAX_AUDIO_BYTES = 10_000_000
 
 
+def _container(request: Request) -> Container:
+    container: Container = request.app.state.container
+    return container
+
+
+@router.get("/conversations")
+def conversations(request: Request) -> list[dict[str, Any]]:
+    with _container(request).db.transaction() as conn:
+        return list_conversations(conn)
+
+
+@router.get("/conversations/{conversation_id}")
+def conversation(conversation_id: int, request: Request) -> dict[str, Any]:
+    with _container(request).db.transaction() as conn:
+        detail = conversation_detail(conn, conversation_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="No such conversation")
+    return detail
+
+
 @router.get("/orders")
 def confirmed_orders(request: Request) -> list[dict[str, object]]:
-    container: Container = request.app.state.container
-    with container.db.transaction() as conn:
+    with _container(request).db.transaction() as conn:
         return orders.list_confirmed(conn)
-
-
-@router.get("/conversations/{phone}")
-def conversation(phone: str, request: Request) -> list[dict[str, Any]]:
-    container: Container = request.app.state.container
-    with container.db.transaction() as conn:
-        return transcript(conn, phone)
 
 
 @router.get("/queue")
 def queue(request: Request) -> dict[str, int]:
-    container: Container = request.app.state.container
-    return outbox_queue.count_by_status(container.db)
+    return outbox_queue.count_by_status(_container(request).db)
+
+
+@router.get("/jobs/dead")
+def dead_jobs(request: Request) -> list[dict[str, Any]]:
+    return outbox_queue.list_dead(_container(request).db)
+
+
+class ReplayJobs(BaseModel):
+    id: int | None = None
+
+
+@router.post("/jobs/dead/replay")
+def replay_dead_jobs(body: ReplayJobs, request: Request) -> dict[str, int]:
+    return {"requeued": outbox_queue.requeue_dead(_container(request).db, ACTOR, body.id)}
+
+
+@router.get("/quarantine")
+def quarantine(request: Request) -> list[dict[str, Any]]:
+    with _container(request).db.transaction() as conn:
+        return ingestion.list_quarantine(conn)
+
+
+@router.post("/quarantine/{quarantine_id}/replay")
+def replay_quarantine(quarantine_id: int, request: Request) -> dict[str, int]:
+    try:
+        with _container(request).db.transaction() as conn:
+            result = ingestion.replay_quarantined(conn, quarantine_id, ACTOR)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"accepted": result.accepted, "duplicates": result.duplicates}
+
+
+@router.get("/switches")
+def switches(request: Request) -> dict[str, Any]:
+    container = _container(request)
+    settings = container.settings
+    with container.db.transaction() as conn:
+        current = [vars(s) for s in list_switches(conn)]
+    return {
+        # Config decides what may ever be sent; a switch can only stop more of it.
+        "armed": {
+            "outbound_enabled": settings.outbound_enabled,
+            "channels": settings.channel_flags,
+        },
+        "switches": current,
+    }
+
+
+class SwitchChange(BaseModel):
+    engaged: bool
+    reason: str = Field(default="", max_length=200)
+
+
+@router.post("/switches/{scope}")
+def change_switch(scope: str, body: SwitchChange, request: Request) -> dict[str, Any]:
+    try:
+        with _container(request).db.transaction() as conn:
+            switch = set_switch(conn, scope, body.engaged, ACTOR, body.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return vars(switch)
+
+
+@router.get("/followups")
+def followups(request: Request) -> dict[str, Any]:
+    container = _container(request)
+    settings = container.settings
+    with container.db.transaction() as conn:
+        entries = scheduler.list_entries(conn)
+    start, end = settings.contact_hours_start, settings.contact_hours_end
+    return {
+        "enabled": settings.followup_enabled,
+        "approved_by": settings.contact_rules_approved_by,
+        "delays_minutes": settings.followup_delays_minutes,
+        "contact_hours": f"{start:02d}:00-{end:02d}:00 {settings.default_timezone}",
+        "max_per_day": settings.contact_max_followups_per_day,
+        "entries": entries,
+    }
+
+
+@router.get("/audit")
+def audit_trail(
+    request: Request, limit: Annotated[int, Query(ge=1, le=200)] = 50
+) -> list[dict[str, str]]:
+    with _container(request).db.transaction() as conn:
+        return audit.recent(conn, limit)
 
 
 @router.post("/voice/turn")
@@ -47,15 +169,14 @@ async def voice_turn(
 
     Returns what was heard, the agent's reply as text, and the reply spoken as base64 audio.
     """
-    container: Container = request.app.state.container
+    container = _container(request)
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Audio too large")
     audio = await request.body()
     if not audio or len(audio) > MAX_AUDIO_BYTES:
-        raise HTTPException(
-            status_code=413 if audio else 400, detail="Send 1 byte to 10 MB of audio"
-        )
+        status = 413 if audio else 400
+        raise HTTPException(status_code=status, detail="Send 1 byte to 10 MB of audio")
     content_type = request.headers.get("content-type", "audio/wav").split(";")[0].strip()
     filename = re.sub(r"[^\w.\-]", "_", request.headers.get("x-filename", "audio.wav"))[:80]
     try:

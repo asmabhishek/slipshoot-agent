@@ -8,7 +8,9 @@ header. See https://learn.microsoft.com/azure/foundry/openai/reference
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -37,6 +39,8 @@ _INTENTS: tuple[Intent, ...] = (
     "human",
     "cancel",
     "thanks",
+    "opt_out",
+    "opt_in",
     "other",
 )  # "confirm" is deliberately absent: the model never decides that an order is confirmed.
 
@@ -78,6 +82,8 @@ Return these fields:
   human: wants a person, or complains.
   cancel: wants to cancel the whole order or start over.
   thanks: thanks or says goodbye.
+  opt_out: asks us to stop messaging them (stop, unsubscribe, do not message me).
+  opt_in: asks to receive messages or reminders again (start, subscribe).
   other: anything else, including just naming a product.
 - language: "en" for English, "hi" for Hindi in Devanagari, "hinglish" for Hindi written in Latin \
 letters; null if the message is too short to tell.
@@ -96,6 +102,8 @@ provide_details. A question, or a wish to buy something, is never provide_detail
 
 _PINCODE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
 
+logger = logging.getLogger(__name__)
+
 
 class AzureOpenAiClient:
     """Thin HTTP client for one Azure OpenAI resource. Holds no secrets in logs or errors."""
@@ -109,10 +117,19 @@ class AzureOpenAiClient:
         self._audio_api_version = audio_api_version
 
     def _send(self, url: str, **kwargs: Any) -> httpx.Response:
+        started = time.monotonic()
+        operation = url.split("?")[0].rsplit("/", 2)[-2:]
         try:
             response = self._client.post(url, headers=self._headers, **kwargs)
         except httpx.HTTPError as exc:
+            logger.warning(
+                "azure openai unreachable op=%s error=%s", "/".join(operation), type(exc).__name__
+            )
             raise LlmUnavailable(f"Azure OpenAI unreachable: {type(exc).__name__}") from exc
+        logger.info(
+            "azure openai call op=%s status=%s ms=%d",
+            "/".join(operation), response.status_code, (time.monotonic() - started) * 1000,
+        )  # fmt: skip
         if response.is_success:
             return response
         try:

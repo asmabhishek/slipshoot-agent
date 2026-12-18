@@ -15,5 +15,12 @@ function whatsappDefaults(env: NodeJS.ProcessEnv): Partial<WhatsAppDefaults> {
   if (env.SIM_VERIFY_TOKEN) defaults.verifyToken = env.SIM_VERIFY_TOKEN;
   if (env.SIM_ACCESS_TOKEN) defaults.accessToken = env.SIM_ACCESS_TOKEN;
   if (env.SIM_AUTO_STATUS === "1") defaults.autoStatus = 1;
+  if (env.SIM_TEMPLATES) {
+    const entries = env.SIM_TEMPLATES.trim().split(/\s+/);
+    if (!entries.every((item) => /^[a-z0-9_]+\/[a-z]{2,3}(?:_[A-Z]{2})?$/.test(item))) {
+      throw new Error("SIM_TEMPLATES must be space-separated template/language entries.");
+    }
+    defaults.templates = entries.join(" ");
+  }
   return defaults;
 }

@@ -1,0 +1,32 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #18322b; background: #f0f5f1; }
+body { margin: 0; }
+main { max-width: 80rem; margin: auto; padding: 1.5rem 1rem 3rem; }
+h1 { font-size: 1.8rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+h3 { font-size: .95rem; margin: 0 0 .4rem; }
+p { margin: .25rem 0 .75rem; }
+.eyebrow { font-size: .75rem; letter-spacing: .12em; font-weight: 700; color: #276245; margin: 0; }
+.grid { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 1rem; }
+.wide { grid-column: 1 / -1; }
+section { background: white; border: 1px solid #c8dacf; border-radius: .7rem; padding: 1rem; min-width: 0; }
+table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+th, td { text-align: left; padding: .35rem .4rem; border-bottom: 1px solid #e3ece6; vertical-align: top; overflow-wrap: anywhere; }
+th { font-weight: 600; color: #4a6b5c; }
+button { background: #186042; color: white; border: 0; border-radius: .35rem; padding: .4rem .7rem; font: inherit; cursor: pointer; }
+button.danger { background: #a83020; }
+button.link { background: none; color: #186042; padding: 0; text-decoration: underline; text-align: left; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+input { border: 1px solid #819c8d; border-radius: .35rem; padding: .4rem; font: inherit; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.muted { color: #5c7468; font-size: .85rem; }
+.pill { display: inline-block; border-radius: 1rem; padding: .05rem .5rem; font-size: .75rem; background: #e1f0e5; color: #186042; }
+.pill.bad { background: #fde3dd; color: #a83020; }
+.pill.warn { background: #fff1cc; color: #7a5600; }
+.notice { border-left: .25rem solid #276245; padding: .5rem .75rem; background: #e1f0e5; margin: .75rem 0; }
+.notice.error { border-color: #a83020; background: #fff0ed; }
+.chat { display: flex; flex-direction: column; gap: .35rem; background: #e6ddd4; padding: .6rem; border-radius: .5rem; max-height: 22rem; overflow: auto; }
+.bubble { max-width: 80%; padding: .4rem .6rem; border-radius: .5rem; background: white; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .88rem; }
+.bubble.out { align-self: flex-end; background: #d9fdd3; }
+.bubble small { display: block; color: #54656f; font-size: .72rem; margin-top: .2rem; }
+tr.selected td { background: #f0f8f2; }
+@media (max-width: 52rem) { .grid { grid-template-columns: 1fr; } }

@@ -40,6 +40,7 @@ Open <http://127.0.0.1:4174> and choose **WhatsApp Business**. Set `$env:SIM_POR
 | `SIM_VERIFY_TOKEN` | Expected `hub.verify_token` for the verification handshake. |
 | `SIM_ACCESS_TOKEN` | Bearer token the backend must send to the messages endpoint. |
 | `SIM_AUTO_STATUS` | `1` to emit `sent`, `delivered` and `read` automatically. |
+| `SIM_TEMPLATES` | Space-separated approved `template/language` entries, for example `hello_world/en_US cart_reminder/en cart_reminder/hi`. `scripts\simulator.ps1` fills this from the backend's `templates.json`. Templates can be sent without an open 24-hour window; free text cannot. |
 
 Without a webhook URL the UI shows "No webhook configured. Event saved for replay.": the simulator has nowhere to deliver events, so it keeps them for replay.
 

@@ -128,3 +128,18 @@ def test_question_while_asked_for_address_is_answered_not_saved_as_address(chat:
     reply = chat("what are the delivery charges?")
     assert "4-7 working days" in reply.text
     assert reply.step == "collecting_address"
+
+
+def test_opt_out_and_opt_in_phrases_are_understood_in_three_languages() -> None:
+    from salesagent.llm_gateway import FakeLlmGateway, UnderstandRequest
+
+    llm = FakeLlmGateway()
+    intent = lambda text, expecting=None: llm.understand(UnderstandRequest(text, expecting)).intent  # noqa: E731
+    for stop in ("STOP", "please stop messaging me", "unsubscribe", "mat bhejo", "मैसेज मत भेजो"):
+        assert intent(stop) == "opt_out", stop
+    assert intent("STOP", expecting="name") == "opt_out"  # even while we are asking for a name
+    for start in ("START", "subscribe", "please start again"):
+        assert intent(start) == "opt_in", start
+    for normal in ("I want 2 vases", "start over", "Rahul Stoppard"):
+        assert intent(normal) not in ("opt_out", "opt_in"), normal
+    assert intent("hello", expecting="name") == "greeting"  # a greeting is not a name
