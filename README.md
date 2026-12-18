@@ -26,6 +26,7 @@ scripts\run.ps1        # starts the API on http://127.0.0.1:8000 (GET /health)
 scripts\simulator.ps1  # starts the WhatsApp simulator on http://127.0.0.1:4174, wired to the API
 scripts\portal.ps1     # starts the portal on http://127.0.0.1:3000 (start the API first)
 scripts\migrate.ps1    # shows which database changes are applied (add "migrate" to apply pending ones)
+scripts\azure-status.ps1  # checks az and azd are installed and signed in, and shows the active subscription
 ```
 
 ## Try the sales agent locally

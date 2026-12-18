@@ -17,6 +17,9 @@ backend/data/
 *.db
 *.sqlite3
 
+# Azure Developer CLI local environments (subscription and resource ids, never committed)
+.azure/
+
 node_modules/
 .next/
 
