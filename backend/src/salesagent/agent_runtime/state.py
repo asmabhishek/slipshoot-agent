@@ -4,7 +4,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal, NotRequired, TypedDict
 
 from salesagent.llm_gateway import Language
 
@@ -48,12 +48,30 @@ Step = Literal[
 ]
 
 
+class ProductOptions(TypedDict):
+    kind: Literal["product"]
+    options: list[str]
+    mode: Literal["info", "add"]
+    quantity: NotRequired[int | None]
+
+
+class VariantOptions(TypedDict):
+    kind: Literal["variant"]
+    product_id: str
+    options: list[str]
+    quantity: int | None
+    remaining: NotRequired[list[str]]
+
+
+NumberedOptions = ProductOptions | VariantOptions
+
+
 @dataclass
 class AgentState:
     conversation_id: int
     step: Step = "new"
     language: Language | None = None
-    pending: dict[str, Any] | None = None
+    pending: NumberedOptions | None = None
     focus_product_id: str | None = None
 
     @property

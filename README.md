@@ -32,7 +32,7 @@ scripts\migrate.ps1    # shows which database changes are applied (add "migrate"
 
 1. Run `scripts\setup.ps1`, then start `scripts\run.ps1`, `scripts\simulator.ps1` and `scripts\portal.ps1` in three terminals.
 2. Open <http://127.0.0.1:4174>, choose **WhatsApp Business**, and click **Verify saved callback**. The webhook URL and test secrets are already filled in from `backend\.env`.
-3. Send enquiries as a customer, in English, Hindi (Devanagari) or Hinglish, for example `I want a vase`. The agent replies in the chat panel and asks for size, name and delivery address. After the summary, reply `yes` to confirm the order (pay on delivery).
+3. Start with `Hi` or ask for the `catalogue` to see a numbered product list. Reply `3` for details about the third item, or `I want 3 and 4` to add both products. You can also ask for a product by name, for example `I want a vase`. The agent asks for any needed sizes, your name and delivery address. After the summary, reply `yes` to confirm the order (pay on delivery). The agent supports English, Hindi (Devanagari) and Hinglish.
 4. Watch it in the portal at <http://127.0.0.1:3000>: conversations and transcripts, confirmed orders, queue health, kill switches and the audit trail. The same data is available as JSON under `http://127.0.0.1:8000/local/` (local environment only; see [portal/README.md](./portal/README.md)).
 
 How a message flows: simulator → signed webhook → `ingestion` (verify, store, enqueue) → `worker` → `conversation_flow` → `agent_runtime` (state machine and tools over the `knowledge` catalogue and `orders`) → `contact_policy` (24-hour window, kill switch) → `dispatcher` → WhatsApp adapter → simulator send API.

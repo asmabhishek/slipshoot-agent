@@ -38,6 +38,7 @@ class UnderstandRequest:
     text: str
     expecting: Field | None = None
     previous_language: Language | None = None
+    has_numbered_options: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class Understanding:
     address: str | None = None
     pincode: str | None = None
     bare_number: int | None = None
+    option_numbers: tuple[int, ...] = ()
 
 
 class LlmGateway(Protocol):

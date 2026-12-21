@@ -100,7 +100,7 @@ def test_reasoning_effort_is_sent_only_when_configured() -> None:
     assert bodies[0]["reasoning_effort"] == "low"
 
 
-def test_plain_yes_no_and_bare_numbers_never_reach_the_model() -> None:
+def test_plain_yes_no_and_numbered_choices_never_reach_the_model() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("the model must not be called")
 
@@ -109,6 +109,8 @@ def test_plain_yes_no_and_bare_numbers_never_reach_the_model() -> None:
     assert gw.understand(UnderstandRequest("haan kar do")).intent == "confirm"
     assert gw.understand(UnderstandRequest("no")).intent == "decline"
     assert gw.understand(UnderstandRequest("2")).bare_number == 2
+    choice = gw.understand(UnderstandRequest("I want 3 and 4", has_numbered_options=True))
+    assert (choice.intent, choice.option_numbers, choice.quantity) == ("add_item", (3, 4), None)
     pin = gw.understand(UnderstandRequest("411001", expecting="address"))
     assert (pin.intent, pin.pincode) == ("provide_details", "411001")
 

@@ -23,6 +23,15 @@ _SIZE = re.compile(
     r"\d+\s*[x×]\s*\d+|\d+(?:\.\d+)?\s*(?:cm|inch|inches|in|ft|feet|फीट|सेमी|इंच)\b", re.IGNORECASE
 )
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+_NUMBERED_OPTIONS = re.compile(
+    r"(?:please\s+)?(?:(?P<buy>(?:i\s+)?(?:want|need)|add|order|mujhe|मुझे)\s+)?"
+    r"(?P<numbers>\d{1,2}(?:(?:\s*[,&]\s*|\s+(?:and|along\s+with|aur|और)\s+)\d{1,2})*)"
+    r"(?:\s+(?P<buy_suffix>chahiye|chaiye|चाहिए))?(?:\s+please)?[.!।]?",
+    re.IGNORECASE,
+)
+_CATALOGUE_REQUEST = re.compile(
+    r"(?:(?:show(?: me)?|send(?: me)?) (?:the )?)?(?:catalog(?:ue)?|कैटलॉग)[.!?।]?"
+)
 
 _HINGLISH = {
     "mujhe", "muje", "chahiye", "chaiye", "chahie", "hai", "hain", "kya", "kitna", "kitne",
@@ -170,6 +179,10 @@ class FakeLlmGateway:
 
         if re.fullmatch(r"\d{1,2}", text):
             return result("other", bare_number=int(text))
+        if request.has_numbered_options and (selection := _NUMBERED_OPTIONS.fullmatch(text)):
+            numbers = tuple(int(n) for n in re.findall(r"\d+", selection["numbers"]))
+            intent: Intent = "add_item" if selection["buy"] or selection["buy_suffix"] else "other"
+            return result(intent, option_numbers=numbers)
         if request.expecting == "address" and pincode and re.fullmatch(r"\d{6}", text):
             return result("provide_details", pincode=pincode)
         if _has(lowered, _HUMAN):
@@ -187,6 +200,8 @@ class FakeLlmGateway:
             return result("change_details", field=field)
         if _has(lowered, _CART):
             return result("view_cart")
+        if _CATALOGUE_REQUEST.fullmatch(lowered):
+            return result("browse")
 
         word_set = set(words)
         if is_plain_confirmation(text):

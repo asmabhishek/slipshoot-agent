@@ -222,7 +222,7 @@ class AzureFoundryGateway:
     """Understands customer messages with an Azure OpenAI chat deployment.
 
     Only the message text goes to the model: no phone number, name or order data. Plain yes/no
-    answers and bare numbers are resolved by rules, so they cost nothing and can never be
+    answers and numbered choices are resolved by rules, so they cost nothing and can never be
     misread; the model is used for everything else.
     """
 
@@ -250,6 +250,7 @@ class AzureFoundryGateway:
         if (
             by_rules.intent in ("confirm", "decline")
             or by_rules.bare_number is not None
+            or by_rules.option_numbers
             or only_pincode
         ):
             return by_rules

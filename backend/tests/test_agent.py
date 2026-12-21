@@ -46,6 +46,56 @@ def test_first_reply_identifies_the_business_as_an_ai(chat: Chat) -> None:
     assert "AI assistant" in reply.text and "Griha Sajja Decor" in reply.text
 
 
+def test_catalogue_numbers_still_refer_to_products_after_viewing_details(chat: Chat) -> None:
+    catalogue = chat("Hi").text.splitlines()
+    assert any(line.startswith("3. Monsoon Hues Abstract Canvas Wall Art") for line in catalogue)
+    assert any(line.startswith("4. Rattan Woven Pendant Lamp") for line in catalogue)
+    assert "Monsoon Hues Abstract Canvas Wall Art [DEC-ART-01]" in chat("3").text
+    assert "Your cart is empty." in chat("cart").text
+
+    reply = chat("I want 3 and 4")
+    assert "Added 1 x Monsoon Hues Abstract Canvas Wall Art" in reply.text
+    assert "Added 1 x Rattan Woven Pendant Lamp" in reply.text
+    assert reply.step == "collecting_name"
+    cart = chat("cart").text
+    assert "- 1 x Monsoon Hues Abstract Canvas Wall Art" in cart
+    assert "- 1 x Rattan Woven Pendant Lamp" in cart
+    assert not confirmed(chat)
+
+
+def test_invalid_catalogue_number_does_not_partially_add_items(chat: Chat) -> None:
+    chat("catalogue")
+    assert "from 1 to 8" in chat("I want 3 and 9").text
+    assert "Your cart is empty." in chat("cart").text
+    reply = chat("I want 3, 3 along with 4")
+    assert "Added 1 x Monsoon Hues" in reply.text
+    assert "Added 1 x Rattan Woven" in reply.text
+    assert chat("cart").text.count("Monsoon Hues") == 1
+
+
+def test_numbered_batch_asks_for_each_products_size_before_checkout(chat: Chat) -> None:
+    chat("catalogue")
+    assert "Which size would you like for Jaipur" in chat("I want 1 and 2").text
+    reply = chat("1")
+    assert "Added 1 x Jaipur" in reply.text and "Which size would you like for Terra" in reply.text
+    assert "Which size would you like for Terra" in chat("cart").text
+    reply = chat("2")
+    assert "Added 1 x Terra Handcrafted Ceramic Vase (Large" in reply.text
+    assert reply.step == "collecting_name"
+    cart = chat("cart").text
+    assert "- 1 x Jaipur" in cart and "- 1 x Terra" in cart
+
+
+def test_a_partially_added_batch_invalidates_an_older_order_summary(chat: Chat) -> None:
+    for message in ("1 mirror", "Dev Patel", "123 Example Lane, Test City 123456", "catalogue"):
+        chat(message)
+    reply = chat("I want 3 and 2")
+    assert "Added 1 x Monsoon Hues" in reply.text and "Which size" in reply.text
+    chat("catalogue")
+    assert "Reply YES to confirm" in chat("yes").text
+    assert not confirmed(chat)
+
+
 def test_product_answers_come_from_the_catalogue_and_cite_the_product(chat: Chat) -> None:
     reply = chat("how much is the mirror?")
     assert "₹2,199" in reply.text and "DEC-MIRR-01" in reply.text

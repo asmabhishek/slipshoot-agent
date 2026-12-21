@@ -78,9 +78,9 @@ class Replies:
         )
         tail = _pick(
             lang,
-            "Reply with a number to see details, or tell me what you'd like.",
-            "विवरण देखने के लिए नंबर भेजें, या बताएँ आपको क्या चाहिए।",
-            "Details ke liye number bhejein, ya bataiye aapko kya chahiye.",
+            "Reply with an item number for details, or tell me which item numbers you want to order.",
+            "विवरण के लिए आइटम नंबर भेजें, या ऑर्डर करने के लिए मनचाहे आइटम के नंबर बताएँ।",
+            "Details ke liye item number bhejein, ya order ke liye manpasand item ke number bataiye.",
         )
         head = _pick(lang, "Here is what we have:", "हमारे पास यह है:", "Hamare paas yeh hai:")
         return f"{head}\n{rows}\n{tail}"
@@ -138,6 +138,14 @@ class Replies:
             f"Please reply with a number from 1 to {count}.",
             f"कृपया 1 से {count} के बीच का नंबर भेजें।",
             f"Kripya 1 se {count} ke beech ka number bhejein.",
+        )
+
+    def option_unavailable(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "That option is no longer listed in our catalogue.",
+            "वह विकल्प अब हमारे कैटलॉग में नहीं है।",
+            "Woh option ab hamare catalogue mein nahi hai.",
         )
 
     def added(

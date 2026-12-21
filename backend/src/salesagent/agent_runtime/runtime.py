@@ -13,13 +13,14 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Literal
 
 from salesagent import lead_core, orders
 from salesagent.agent_runtime.replies import Replies
 from salesagent.agent_runtime.state import (
     SCHEMA,
     AgentState,
+    NumberedOptions,
     Step,
     finish_run,
     load_state,
@@ -27,7 +28,7 @@ from salesagent.agent_runtime.state import (
     start_run,
 )
 from salesagent.agent_runtime.tools import ToolBox
-from salesagent.knowledge import Catalogue, Product
+from salesagent.knowledge import Catalogue, Product, Variant
 from salesagent.llm_gateway import Field, Language, LlmGateway, Understanding, UnderstandRequest
 
 __all__ = [
@@ -83,7 +84,7 @@ class _Turn:
     lead_id: int
     conn: sqlite3.Connection
     step_before: Step
-    pending_in: dict[str, Any] | None
+    pending_in: NumberedOptions | None
     introduce: bool = False
     parts: list[str] = field(default_factory=list)
     handover: str | None = None
@@ -103,8 +104,15 @@ class AgentRuntime:
         self, conn: sqlite3.Connection, conversation_id: int, text: str
     ) -> UnderstandRequest:
         """What the model needs to read this message: the text, plus what we last asked for."""
-        state = load_state(conn, conversation_id)
-        return UnderstandRequest(text, _EXPECTING.get(state.step), state.language)
+        return self._request(load_state(conn, conversation_id), text)
+
+    @staticmethod
+    def _request(state: AgentState, text: str) -> UnderstandRequest:
+        pending = state.pending
+        expecting = None if pending and pending["kind"] == "variant" else _EXPECTING.get(state.step)
+        return UnderstandRequest(
+            text, expecting, state.language, has_numbered_options=bool(pending)
+        )
 
     def interpret(self, request: UnderstandRequest) -> Understanding:
         """Calls the model. Slow for a network model, so callers do it outside a transaction."""
@@ -166,9 +174,7 @@ class AgentRuntime:
             finish_run(conn, run_id, state.step)
             return AgentReply("\n\n".join(parts), state.step, language=lang)
 
-        understanding = understanding or self._llm.understand(
-            UnderstandRequest(text, _EXPECTING.get(state.step), state.language)
-        )
+        understanding = understanding or self.interpret(self._request(state, text))
         lang = lang if understanding.intent == "provide_details" else understanding.language or lang
         state.language = lang
         run_id = start_run(conn, conversation_id, understanding.intent, step_before)
@@ -184,7 +190,8 @@ class AgentRuntime:
             pending_in=state.pending,
             introduce=introduce,
         )
-        state.pending = None
+        if state.pending and state.pending["kind"] == "product" and state.pending["mode"] == "add":
+            state.pending = None
         self._run(turn)
         if state.step == "new":
             state.step = "browsing"
@@ -208,15 +215,18 @@ class AgentRuntime:
             t.say(r.human(lang))
             t.handover = "Customer asked to speak to a person"
             s.step = "handover"
+            s.pending = None
         elif intent == "opt_out":
             t.say(r.opt_out(lang))
             t.consent_change = "opt_out"
+            s.pending = None
         elif intent == "opt_in":
             t.say(r.opt_in(lang))
             t.consent_change = "opt_in"
         elif intent == "cancel":
             t.tools.clear_cart()
             s.step, s.focus_product_id = "browsing", None
+            s.pending = None
             t.say(r.cancelled(lang))
         elif intent == "change_details" and u.field:
             s.step = "collecting_name" if u.field == "name" else "collecting_address"
@@ -224,6 +234,8 @@ class AgentRuntime:
         elif intent == "confirm":
             self._confirm(t)
         elif intent == "decline":
+            if s.pending and s.pending["kind"] == "variant":
+                s.pending = None
             if t.step_before == "awaiting_confirmation":
                 s.step = "review"
                 t.say(r.ask_change(lang))
@@ -254,13 +266,16 @@ class AgentRuntime:
         elif intent == "policy" and u.topic:
             t.say(r.policy(u.topic, lang))
             self._advance(t, summary=False)
-        elif (intent in _SHOPPING_INTENTS or t.pending_in) and self._shopping(t):
+        elif intent in _SHOPPING_INTENTS and self._shopping(t):
             pass
         elif intent == "thanks":
             t.say(r.thanks(lang))
         elif intent == "greeting":
-            t.say(r.ask_need(lang))
-            self._advance(t, summary=False)
+            if s.is_new:
+                self._show_catalogue(t)
+            else:
+                t.say(r.ask_need(lang))
+                self._advance(t, summary=False)
         else:
             t.say(r.fallback(lang))
             self._advance(t, summary=False)
@@ -268,6 +283,14 @@ class AgentRuntime:
     def _advance(self, t: _Turn, summary: bool, summary_shown: bool = False) -> None:
         """Moves to the next missing piece of the order and asks for it."""
         r, lang, s = self._replies, t.lang, t.state
+        if s.pending and s.pending["kind"] == "variant":
+            product = self._catalogue.get(s.pending["product_id"])
+            if product:
+                t.say(r.choose_variant(product, lang))
+                s.pending["options"] = [v.id for v in product.variants]
+                return
+            t.say(r.option_unavailable(lang))
+            s.pending = None
         cart = t.tools.cart()
         if cart is None or not cart.lines:
             s.step = "browsing"
@@ -292,12 +315,16 @@ class AgentRuntime:
 
     def _confirm(self, t: _Turn) -> None:
         r, lang, s = self._replies, t.lang, t.state
+        if s.pending and s.pending["kind"] == "variant":
+            self._advance(t, summary=True)
+            return
         cart = t.tools.cart()
         lead = lead_core.get_lead(t.conn, t.lead_id)
         ready = cart is not None and bool(cart.lines) and lead.details_complete
         if t.step_before == "awaiting_confirmation" and ready:
             order = t.tools.confirm_order()
             s.step, s.focus_product_id = "ordered", None
+            s.pending = None
             t.say(r.confirmed(order, lead.name or "", lang))
         elif cart is not None and cart.lines:
             self._advance(t, summary=True)
@@ -305,83 +332,145 @@ class AgentRuntime:
             t.say(r.nothing_to_confirm(lang))
             t.say(r.ask_need(lang))
 
+    def _show_catalogue(self, t: _Turn) -> None:
+        t.say(self._replies.catalogue_list(t.lang))
+        t.state.pending = {
+            "kind": "product",
+            "mode": "info",
+            "options": [p.id for p in self._catalogue.products],
+        }
+
     def _shopping(self, t: _Turn) -> bool:
         """Product questions, catalogue browsing and adding to the cart. False if not applicable."""
         u, s, r, lang = t.understanding, t.state, self._replies, t.lang
         pending = t.pending_in
-        options: list[str] = pending["options"] if pending else []
-        mode: str | None = pending["mode"] if pending else None
-        quantity = u.quantity or (pending.get("quantity") if pending else None)
-        matches = t.tools.search_catalogue(t.text)
-        product: Product | None = None
-        variant = None
+        numbers = u.option_numbers or ((u.bare_number,) if u.bare_number is not None else ())
+        if pending and numbers:
+            self._choose_numbered(t, pending, numbers)
+            return True
 
-        if pending and u.bare_number is not None:
-            index = u.bare_number - 1
-            if not 0 <= index < len(options):
-                t.say(r.invalid_option(len(options), lang))
-                t.state.pending = pending
-                return True
-            if pending["kind"] == "product":
-                product = self._catalogue.get(options[index])
-            else:
-                product = self._catalogue.get(pending["product_id"])
-                variant = product.variant(options[index]) if product else None
+        matches = t.tools.search_catalogue(t.text)
+        if u.intent == "browse" and not matches:
+            self._show_catalogue(t)
+            return True
+
+        quantity = u.quantity or (pending.get("quantity") if pending else None) or 1
+        mode: Literal["add", "info"] = "add" if u.intent == "add_item" else "info"
+        if pending and pending["kind"] == "product":
+            matches = [p for p in matches if p.id in pending["options"]] or matches
+            if pending["mode"] == "add":
+                mode = "add"
+
+        if len(matches) > 1:
+            shown = matches[:_MAX_OPTIONS]
+            t.say(r.choose_product(shown, lang))
+            s.pending = {
+                "kind": "product", "options": [p.id for p in shown], "mode": mode,
+                "quantity": quantity,
+            }  # fmt: skip
+            return True
+
+        variant_menu = pending if pending and pending["kind"] == "variant" else None
+        product: Product | None
+        if matches:
+            product = matches[0]
+        elif variant_menu:
+            product = self._catalogue.get(variant_menu["product_id"])
+        elif u.intent == "add_item" and s.focus_product_id:
+            product = self._catalogue.get(s.focus_product_id)
         else:
-            narrowed = matches
-            if pending and pending["kind"] == "product":
-                narrowed = [p for p in matches if p.id in options] or matches
-            if pending and pending["kind"] == "variant" and not matches:
-                product = self._catalogue.get(pending["product_id"])
-            elif len(narrowed) > 1:
-                mode = "add" if u.intent == "add_item" or mode == "add" else "info"
-                shown = narrowed[:_MAX_OPTIONS]
-                t.say(r.choose_product(shown, lang))
-                s.pending = {"kind": "product", "options": [p.id for p in shown], "mode": mode,
-                             "quantity": quantity}  # fmt: skip
-                return True
-            elif narrowed:
-                product = narrowed[0]
-            elif u.intent == "add_item" and s.focus_product_id:
-                product = self._catalogue.get(s.focus_product_id)
-            elif u.intent == "browse":
-                t.say(r.catalogue_list(lang))
-                s.pending = {"kind": "product", "mode": "info",
-                             "options": [p.id for p in self._catalogue.products]}  # fmt: skip
-                return True
-            if product is None:
-                if u.intent == "add_item":
-                    t.say(r.which_product(lang))
-                    return True
-                return False
+            product = None
 
         if product is None:
+            if u.intent == "add_item":
+                t.say(r.which_product(lang))
+                return True
             return False
-        if variant is None:
-            variant = product.match_variant(t.text)
         s.focus_product_id = product.id
 
-        if u.intent != "add_item" and mode != "add":
+        if variant_menu and product.id != variant_menu["product_id"]:
+            variant_menu = None
+        if mode == "add" or variant_menu:
+            remaining = variant_menu.get("remaining", []) if variant_menu else []
+            self._add_products(t, [product.id, *remaining], quantity, product.match_variant(t.text))
+        else:
             t.say(r.product_info(product, lang))
-            return True
-        if variant is None:
-            t.say(r.choose_variant(product, lang))
-            s.pending = {
-                "kind": "variant",
-                "product_id": product.id,
-                "mode": "add",
-                "options": [v.id for v in product.variants],
-                "quantity": quantity,
-            }
-            return True
-
-        result = t.tools.add_to_cart(product, variant, quantity or 1)
-        if not result.added:
-            t.say(r.low_stock(product, variant, result.available, lang))
-            self._advance(t, summary=False)
-            return True
-        cart = t.tools.cart()
-        if cart is not None:
-            t.say(r.added(product, variant, quantity or 1, cart, lang))
-        self._advance(t, summary=True)
         return True
+
+    def _choose_numbered(
+        self, t: _Turn, pending: NumberedOptions, numbers: tuple[int, ...]
+    ) -> None:
+        r, lang = self._replies, t.lang
+        options = pending["options"]
+        t.state.pending = pending
+        if any(not 1 <= n <= len(options) for n in numbers) or (
+            pending["kind"] == "variant" and len(numbers) != 1
+        ):
+            t.say(r.invalid_option(len(options), lang))
+            return
+
+        if pending["kind"] == "variant":
+            product = self._catalogue.get(pending["product_id"])
+            variant = product.variant(options[numbers[0] - 1]) if product else None
+            if variant is None:
+                t.say(r.option_unavailable(lang))
+                self._show_catalogue(t)
+                return
+            self._add_products(
+                t, [pending["product_id"], *pending.get("remaining", [])],
+                pending["quantity"] or 1, variant,
+            )  # fmt: skip
+            return
+
+        selected_ids = list(dict.fromkeys(options[n - 1] for n in numbers))
+        adding = t.understanding.intent == "add_item"
+        if pending["mode"] == "add":
+            t.state.pending = None
+        if adding or pending["mode"] == "add":
+            quantity = 1 if adding else pending.get("quantity") or 1
+            self._add_products(t, selected_ids, quantity)
+        else:
+            for product_id in selected_ids:
+                if (product := self._catalogue.get(product_id)) is None:
+                    t.say(r.option_unavailable(lang))
+                    self._show_catalogue(t)
+                    return
+                t.state.focus_product_id = product.id
+                t.say(r.product_info(product, lang))
+
+    def _add_products(
+        self, t: _Turn, product_ids: list[str], quantity: int, first_variant: Variant | None = None
+    ) -> None:
+        r, lang, s = self._replies, t.lang, t.state
+        if s.pending and s.pending["kind"] == "variant":
+            s.pending = None
+        added = False
+        for i, product_id in enumerate(product_ids):
+            product = self._catalogue.get(product_id)
+            if product is None:
+                t.say(r.option_unavailable(lang))
+                continue
+            s.focus_product_id = product.id
+            variant = first_variant if i == 0 else None
+            if variant is None and len(product.variants) == 1:
+                variant = product.variants[0]
+            if variant is None:
+                t.say(r.choose_variant(product, lang))
+                if added and s.step == "awaiting_confirmation":
+                    s.step = "review"
+                s.pending = {
+                    "kind": "variant",
+                    "product_id": product.id,
+                    "options": [v.id for v in product.variants],
+                    "quantity": quantity,
+                    "remaining": product_ids[i + 1 :],
+                }
+                return
+            result = t.tools.add_to_cart(product, variant, quantity)
+            if not result.added:
+                t.say(r.low_stock(product, variant, result.available, lang))
+                continue
+            added = True
+            if (cart := t.tools.cart()) is not None:
+                t.say(r.added(product, variant, quantity, cart, lang))
+        self._advance(t, summary=added)
