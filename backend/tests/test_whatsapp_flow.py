@@ -75,6 +75,54 @@ def test_full_order_is_confirmed_only_after_summary_and_yes(harness: Harness) ->
     assert orders[0]["lines"][0]["variant_id"] == "35cm"
 
 
+def test_synthetic_product_photo_matches_catalogue_but_needs_an_explicit_choice(
+    harness: Harness,
+) -> None:
+    payload = harness.message("")
+    message = payload["entry"][0]["changes"][0]["value"]["messages"][0]
+    message["type"] = "image"
+    message["image"] = {
+        "id": "media.synthetic-vase",
+        "mime_type": "image/png",
+        "sha256": "BXFmCrfxBpj5emUW2K9hXb18hlIcKnarGhzi30DpCBs=",
+    }
+    del message["text"]
+    assert harness.signed_post(payload).status_code == 200
+    harness.worker.drain()
+    assert "Terra Handcrafted Ceramic Vase" in harness.adapter.sent[-1].body
+    assert "This exact synthetic sample image" in harness.adapter.sent[-1].body
+    assert harness.client.get("/local/orders").json() == []
+    assert "Which size" in harness.say("I want 1")
+    assert "Added 1 x Terra Handcrafted Ceramic Vase (Small" in harness.say("1")
+
+
+def test_unrecognized_photo_falls_back_to_caption_or_clear_guidance(harness: Harness) -> None:
+    def photo(sha256: str, caption: str | None = None) -> str:
+        payload = harness.message("")
+        message = payload["entry"][0]["changes"][0]["value"]["messages"][0]
+        message["type"] = "image"
+        message["image"] = {
+            "id": "media.unknown",
+            "mime_type": "image/png",
+            "sha256": sha256,
+            **({"caption": caption} if caption is not None else {}),
+        }
+        del message["text"]
+        response = harness.signed_post(payload)
+        assert response.status_code == 200
+        harness.worker.drain()
+        return harness.adapter.sent[-1].body
+
+    caption_reply = photo("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "I like this vase")
+    assert (
+        "From the photo caption" in caption_reply
+        and "Terra Handcrafted Ceramic Vase" in caption_reply
+    )
+    unmatched_reply = photo("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    assert "doesn't recognize arbitrary photos yet" in unmatched_reply
+    assert harness.client.get("/local/orders").json() == []
+
+
 def test_status_webhooks_never_move_a_message_backwards(harness: Harness) -> None:
     harness.say("Hi")
     out_id = "wamid.out.1"

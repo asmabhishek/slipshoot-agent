@@ -161,8 +161,18 @@ class ConversationFlow:
             None,
         )
         sent_at = datetime.fromtimestamp(int(message["timestamp"]), UTC)
-        is_text = message.get("type") == "text"
-        text = str(message["text"]["body"]) if is_text else None
+        message_type = message.get("type")
+        image = message.get("image") if message_type == "image" else None
+        image_sha256 = image.get("sha256") if isinstance(image, dict) else None
+        if message_type == "text":
+            text = str(message["text"]["body"])
+        elif isinstance(image, dict) and image.get("caption"):
+            text = str(image["caption"])
+        else:
+            text = None
+        message_body = (
+            f"[image] {text}" if image_sha256 is not None and text else text or f"[{message_type}]"
+        )
         moment = self._clock()
         now = moment.isoformat()
 
@@ -178,7 +188,7 @@ class ConversationFlow:
             conn.execute(
                 "INSERT OR IGNORE INTO message (conversation_id, direction, provider_message_id, "
                 "body, status, created_at) VALUES (?, 'in', ?, ?, 'received', ?)",
-                (conversation_id, message["id"], text or f"[{message.get('type')}]", now),
+                (conversation_id, message["id"], message_body, now),
             )
             inbound_id = conn.execute(
                 "SELECT id FROM message WHERE provider_message_id = ?", (message["id"],)
@@ -194,7 +204,7 @@ class ConversationFlow:
             ).fetchone()
             request = (
                 None
-                if replied or text is None
+                if replied or text is None or image_sha256 is not None
                 else self._agent.request_for(conn, conversation_id, text)
             )
 
@@ -216,6 +226,7 @@ class ConversationFlow:
                     text=text,
                     understanding=understanding,
                     introduced=_customer_has_been_answered(conn, conversation_id),
+                    image_sha256=image_sha256 if isinstance(image_sha256, str) else None,
                 )
                 outbound_id = int(
                     conn.execute(

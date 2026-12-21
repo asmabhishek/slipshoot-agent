@@ -23,6 +23,7 @@
     {
       "id": "DEC-CUSH-01",
       "name": "Jaipur Block-Print Cushion Cover Set (2 pcs)",
+      "demo_image_sha256": "Xd4uvWXt9qIVb+KW1BTq1J99LbM43w4lesm2t2P7BZ4=",
       "name_hi": "जयपुर ब्लॉक-प्रिंट कुशन कवर सेट (2 पीस)",
       "category": "Cushions",
       "description": "Hand block-printed cotton covers in indigo and ivory, with a hidden zip. Inserts not included.",
@@ -37,6 +38,7 @@
     {
       "id": "DEC-VASE-01",
       "name": "Terra Handcrafted Ceramic Vase",
+      "demo_image_sha256": "BXFmCrfxBpj5emUW2K9hXb18hlIcKnarGhzi30DpCBs=",
       "name_hi": "टेरा हैंडक्राफ्टेड सिरेमिक फूलदान",
       "category": "Vases",
       "description": "Matte terracotta-glaze ceramic vase, made by hand, so each piece is slightly different.",
@@ -51,6 +53,7 @@
     {
       "id": "DEC-ART-01",
       "name": "Monsoon Hues Abstract Canvas Wall Art",
+      "demo_image_sha256": "iECilxnU++1vgz2Mi/TWWEHwsqeiyay1WolKSxFmOZk=",
       "name_hi": "मॉनसून ह्यूज़ एब्स्ट्रैक्ट कैनवास वॉल आर्ट",
       "category": "Wall art",
       "description": "Acrylic-print canvas, 60 x 90 cm, in a black wooden frame. Comes ready to hang.",
@@ -64,6 +67,7 @@
     {
       "id": "DEC-LAMP-01",
       "name": "Rattan Woven Pendant Lamp",
+      "demo_image_sha256": "K832Vnd5885OqxxpOypSa4a8R6525xnWp71+m7+R0+8=",
       "name_hi": "रतन बुना हुआ पेंडेंट लैंप",
       "category": "Lamps",
       "description": "Hand-woven rattan shade, 40 cm wide, with a 1.5 m cord. Bulb not included (E27).",
@@ -77,6 +81,7 @@
     {
       "id": "DEC-LAMP-02",
       "name": "Brass Diya Table Lamp",
+      "demo_image_sha256": "Y7qW5Gwa3TWuktZuq7sIglkfVFGQ1wFBnWcbtO8bKq8=",
       "name_hi": "ब्रास दीया टेबल लैंप",
       "category": "Lamps",
       "description": "Solid brass table lamp inspired by a traditional diya, 22 cm tall, with a warm LED bulb.",
@@ -90,6 +95,7 @@
     {
       "id": "DEC-RUG-01",
       "name": "Cotton Dhurrie Rug",
+      "demo_image_sha256": "n8sUczt03lz00wTSRPuvh+CJkx653lZ82rq1T9k73RA=",
       "name_hi": "कॉटन दरी रग",
       "category": "Rugs",
       "description": "Flat-woven cotton dhurrie in a geometric grey and mustard pattern. Machine washable on a gentle cycle.",
@@ -104,6 +110,7 @@
     {
       "id": "DEC-MIRR-01",
       "name": "Round Wooden-Frame Mirror",
+      "demo_image_sha256": "B7nBkcwxoOGnD7NiSQ3N4AJPTR0oHeS6s6NOcPY/w7M=",
       "name_hi": "गोल लकड़ी के फ्रेम वाला आईना",
       "category": "Mirrors",
       "description": "24-inch round mirror in a mango-wood frame with a natural finish. Comes with wall hooks.",
@@ -117,6 +124,7 @@
     {
       "id": "DEC-PLNT-01",
       "name": "Macramé Hanging Planter (Set of 2)",
+      "demo_image_sha256": "WBOAd7wz+xH8TB0KLFzzbz923suybKp5aUqTAzO9X/E=",
       "name_hi": "मैक्रमे हैंगिंग प्लांटर (2 का सेट)",
       "category": "Planters",
       "description": "Two cotton-rope macramé hangers with steel hooks. Fits 4 to 6 inch pots. Pots and plants not included.",

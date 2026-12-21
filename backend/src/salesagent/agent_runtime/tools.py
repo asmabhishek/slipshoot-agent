@@ -50,6 +50,11 @@ class ToolBox:
         self._record("search_catalogue", {}, True, ",".join(p.id for p in found))
         return found
 
+    def match_catalogue_demo_image(self, sha256: str) -> list[Product]:
+        found = self._catalogue.match_demo_image(sha256)
+        self._record("match_catalogue_demo_image", {}, True, ",".join(p.id for p in found))
+        return found
+
     def add_to_cart(self, product: Product, variant: Variant, quantity: int) -> AddResult:
         draft = orders.get_or_create_draft(self._conn, self._lead_id)
         in_cart = sum(

@@ -109,6 +109,38 @@ test("gates text on a 24-hour window and accepts only configured template langua
   assert.match(payload.messages[0].id, /^wamid\./);
 });
 
+test("sends a bounded synthetic image fingerprint and optional caption in the signed webhook", async (t) => {
+  const messages = [];
+  const callback = await start(t, createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    messages.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(200).end();
+  }));
+  const { configure, control } = await fixture(t);
+  assert.equal((await configure({ webhook: `${callback}/hooks` })).status, 200);
+  const sha256 = "BXFmCrfxBpj5emUW2K9hXb18hlIcKnarGhzi30DpCBs=";
+  const event = await control("inbound", {
+    ...prospect,
+    type: "image",
+    content: "DEC-VASE-01.png",
+    mimeType: "image/png",
+    sha256,
+    caption: "I like this vase",
+  });
+  assert.equal(event.status, 200);
+  const message = eventValue(messages[0]).messages[0];
+  assert.equal(message.type, "image");
+  assert.equal(message.image.sha256, sha256);
+  assert.equal(message.image.mime_type, "image/png");
+  assert.equal(message.image.caption, "I like this vase");
+  assert.match(message.image.id, /^media\./);
+  assert.equal((await control("inbound", { ...prospect, type: "image", content: "fake.png",
+    mimeType: "image/png", sha256: "not-a-fingerprint" })).status, 400);
+  assert.equal((await control("inbound", { ...prospect, type: "image", content: "fake.svg",
+    mimeType: "image/svg+xml", sha256 })).status, 400);
+});
+
 test("emits independently ordered statuses and returns injected send errors without accepting messages", async (t) => {
   const { control, configure, send, state } = await fixture(t);
   const template = { type: "template", template: { name: "hello_world", language: { code: "en_US" } } };
@@ -135,9 +167,12 @@ test("lists registered channels, serves their UIs, and threads messages per pros
   const { url, control, request, send, state } = await fixture(t);
   assert.deepEqual(await (await request("/sim/providers")).json(), [{ id: "whatsapp", name: "WhatsApp Business",
     description: "Cloud API messages endpoint, signed webhooks, templates and the 24-hour window.", ui: "/whatsapp/" }]);
-  for (const path of ["/", "/launcher.js", "/style.css", "/whatsapp/", "/whatsapp/app.js"]) {
+  for (const path of ["/", "/launcher.js", "/style.css", "/whatsapp/", "/whatsapp/app.js",
+    "/whatsapp/sample-images/DEC-VASE-01.png"]) {
     assert.equal((await fetch(`${url}${path}`)).status, 200, path);
   }
+  const sampleImage = await (await fetch(`${url}/whatsapp/sample-images/DEC-VASE-01.png`)).arrayBuffer();
+  assert.deepEqual([...new Uint8Array(sampleImage).slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.equal((await request("/sim/unknown/state")).status, 404);
 
   const inbound = await (await control("inbound", { ...prospect, adId: "777" })).json();
@@ -149,6 +184,29 @@ test("lists registered channels, serves their UIs, and threads messages per pros
   assert.equal(thread.windowOpen, true);
   assert.deepEqual(thread.messages.map(({ id, direction, status }) => [id, direction, status]),
     [[inboundId, "inbound", "received"], [reply, "outbound", "delivered"]]);
+});
+
+test("adds simulator product cards for catalogue items cited in replies", async (t) => {
+  const { control, send, state } = await fixture(t);
+  await control("inbound", {
+    ...prospect,
+    type: "image",
+    content: "DEC-VASE-01.png",
+    mimeType: "image/png",
+    sha256: "BXFmCrfxBpj5emUW2K9hXb18hlIcKnarGhzi30DpCBs=",
+  });
+  const reply = [
+    "This exact synthetic sample image matches catalogue items:",
+    "1. Terra Handcrafted Ceramic Vase - ₹649 [DEC-VASE-01]",
+    "2. Macramé Hanging Planter (Set of 2) - ₹899 [DEC-PLNT-01]",
+    "Reply with a number for details.",
+  ].join("\n");
+  assert.equal((await send({ type: "text", text: { body: reply } })).status, 200);
+  const thread = (await state()).conversations.find(({ contact }) => contact === phone);
+  assert.deepEqual(thread.messages[1].products, [
+    { number: 1, name: "Terra Handcrafted Ceramic Vase", price: "₹649", productId: "DEC-VASE-01" },
+    { number: 2, name: "Macramé Hanging Planter (Set of 2)", price: "₹899", productId: "DEC-PLNT-01" },
+  ]);
 });
 
 test("starts from environment defaults and can send statuses automatically", async (t) => {

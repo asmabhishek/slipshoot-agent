@@ -52,6 +52,7 @@ class Variant:
 class Product:
     id: str
     name: str
+    demo_image_sha256: str | None
     name_hi: str
     category: str
     description: str
@@ -92,6 +93,7 @@ class Catalogue:
             Product(
                 id=p["id"],
                 name=p["name"],
+                demo_image_sha256=p.get("demo_image_sha256"),
                 name_hi=p["name_hi"],
                 category=p["category"],
                 description=p["description"],
@@ -110,6 +112,10 @@ class Catalogue:
 
     def get(self, product_id: str) -> Product | None:
         return self._by_id.get(product_id)
+
+    def match_demo_image(self, sha256: str) -> list[Product]:
+        """Find the exact synthetic reference image in the offline simulator catalogue."""
+        return [p for p in self.products if p.demo_image_sha256 == sha256]
 
     def _score(self, product: Product, words: set[str]) -> int:
         score = 0

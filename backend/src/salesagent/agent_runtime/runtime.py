@@ -153,6 +153,7 @@ class AgentRuntime:
         text: str | None,
         understanding: Understanding | None = None,
         introduced: bool | None = None,
+        image_sha256: str | None = None,
     ) -> AgentReply:
         """Runs one customer turn. ``text`` is None for non-text messages.
 
@@ -164,6 +165,10 @@ class AgentRuntime:
         replies = self._replies
         lang: Language = state.language or "en"
         introduce = state.is_new if introduced is None else not introduced
+        if image_sha256 is not None:
+            return self._handle_image(
+                conn, state, lead_id, conversation_id, text, image_sha256, introduce
+            )
         if text is None:
             run_id = start_run(conn, conversation_id, "unsupported", step_before)
             parts = [replies.intro(lang)] if introduce else []
@@ -204,6 +209,42 @@ class AgentRuntime:
         return AgentReply(
             "\n\n".join(turn.parts), state.step, turn.handover, lang, turn.consent_change
         )
+
+    def _handle_image(
+        self,
+        conn: sqlite3.Connection,
+        state: AgentState,
+        lead_id: int,
+        conversation_id: int,
+        caption: str | None,
+        image_sha256: str,
+        introduce: bool,
+    ) -> AgentReply:
+        lang = state.language or "en"
+        step_before = state.step
+        run_id = start_run(conn, conversation_id, "image_match", step_before)
+        tools = ToolBox(conn, run_id, self._catalogue, lead_id)
+        matches = tools.match_catalogue_demo_image(image_sha256)
+        exact_sample = bool(matches)
+        if not matches and caption:
+            matches = tools.search_catalogue(caption)
+        parts = [self._replies.intro(lang)] if introduce else []
+        if matches:
+            shown = matches[:_MAX_OPTIONS]
+            state.pending = {
+                "kind": "product",
+                "mode": "info",
+                "options": [product.id for product in shown],
+            }
+            parts.append(self._replies.image_matches(shown, exact_sample, lang))
+        else:
+            state.pending = None
+            parts.append(self._replies.image_not_matched(lang))
+        if state.step == "new":
+            state.step = "browsing"
+        save_state(conn, state)
+        finish_run(conn, run_id, state.step)
+        return AgentReply("\n\n".join(parts), state.step, language=lang)
 
     def _run(self, t: _Turn) -> None:
         u, s, r, lang = t.understanding, t.state, self._replies, t.lang

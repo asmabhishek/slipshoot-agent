@@ -10,6 +10,7 @@ const contentTypes: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
+  ".png": "image/png",
   ".svg": "image/svg+xml",
 };
 
@@ -36,7 +37,7 @@ export function createSimulator(providers: ChannelProvider[] = createProviders()
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Security-Policy",
-      "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+      "default-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
     let apiOwner: ChannelProvider | undefined;
     try {
       const host = req.headers.host;

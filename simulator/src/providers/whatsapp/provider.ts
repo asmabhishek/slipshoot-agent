@@ -24,6 +24,21 @@ function timestamp(time: number): string {
   return String(Math.floor(time / 1000));
 }
 
+function imageFingerprint(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(value) ||
+      Buffer.from(value, "base64").toString("base64") !== value) {
+    throw new HttpError(400, "Image SHA-256 must be a base64-encoded 32-byte digest.");
+  }
+  return value;
+}
+
+function imageMimeType(value: unknown): string {
+  if (value !== "image/jpeg" && value !== "image/png" && value !== "image/webp") {
+    throw new HttpError(400, "Photo must be JPEG, PNG or WebP.");
+  }
+  return value;
+}
+
 function messageId(): string {
   return `wamid.${Buffer.from(randomUUID()).toString("base64")}`;
 }
@@ -40,8 +55,28 @@ interface ChatMessage {
   contact: string;
   direction: "inbound" | "outbound";
   summary: string;
+  products?: ProductCard[];
   time: number;
   status: string;
+}
+
+interface ProductCard {
+  number: number;
+  name: string;
+  price: string;
+  productId: string;
+}
+
+function productCards(summary: string): ProductCard[] {
+  const rows = summary.matchAll(
+    /^\s*(\d+)\.\s*(.+?)\s+-\s*(₹[\d,]+)\s+\[(DEC-[A-Z0-9-]+)\]\s*$/gm,
+  );
+  return [...rows].map(([, number, name, price, productId]) => {
+    if (number === undefined || name === undefined || price === undefined || productId === undefined) {
+      throw new Error("Catalogue product reference is missing required fields.");
+    }
+    return { number: Number(number), name, price, productId };
+  });
 }
 
 const apiPath = /^\/v\d+\.\d+\/(\d+)\/messages$/;
@@ -237,7 +272,15 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {}): Channe
         record({ id, contact: from, direction: "inbound", time, status: "received",
           summary: (type === "text" ? content : `[Image ${content}]`) + (body.adId === "" ? "" : " (from Meta ad)") });
         const message = type === "text" ? { text: { body: content } } : {
-          image: { id: content, mime_type: "image/jpeg", sha256: Buffer.alloc(32).toString("base64") },
+          image: body.sha256 === undefined
+            ? { id: content, mime_type: "image/jpeg", sha256: Buffer.alloc(32).toString("base64") }
+            : {
+              id: `media.${randomUUID()}`,
+              mime_type: imageMimeType(body.mimeType),
+              sha256: imageFingerprint(body.sha256),
+              ...(body.caption === "" || body.caption === undefined
+                ? {} : { caption: string(body.caption, "photo caption", 1024) }),
+            },
         };
         const event = await publish(`Inbound ${type} from ${from}`, {
           contacts: [{ profile: { name }, wa_id: from }],
@@ -313,7 +356,9 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {}): Channe
     }
     const id = messageId();
     sent.set(id, { id, to, summary });
-    record({ id, contact: to, direction: "outbound", summary, time: Date.now(), status: "accepted" });
+    const products = productCards(summary);
+    record({ id, contact: to, direction: "outbound", summary,
+      ...(products.length ? { products } : {}), time: Date.now(), status: "accepted" });
     json(res, 200, { messaging_product: "whatsapp", contacts: [{ input: body.to, wa_id: to }],
       messages: [body.type === "template" ? { id, message_status: "accepted" } : { id }] });
     if (config.autoStatus) {

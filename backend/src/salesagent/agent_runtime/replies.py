@@ -119,6 +119,42 @@ class Replies:
         )
         return f"{head}\n{rows}"
 
+    def image_matches(self, options: list[Product], exact_sample: bool, lang: Language) -> str:
+        rows = "\n".join(
+            f"{i}. {self._pname(product, lang)} - {inr(product.lowest_price)} [{product.id}]"
+            for i, product in enumerate(options, 1)
+        )
+        head = _pick(
+            lang,
+            "This exact synthetic sample image matches a catalogue item:"
+            if exact_sample
+            else "From the photo caption, these catalogue items may match:",
+            "यह सिंथेटिक सैंपल इमेज कैटलॉग के इस सामान से मेल खाती है:"
+            if exact_sample
+            else "फ़ोटो के कैप्शन के आधार पर ये सामान मेल खा सकते हैं:",
+            "Yeh synthetic sample image catalogue ke is item se match karti hai:"
+            if exact_sample
+            else "Photo caption ke hisaab se yeh items match ho sakte hain:",
+        )
+        tail = _pick(
+            lang,
+            "Reply with a number for details, or say which number you want to order.",
+            "विवरण के लिए नंबर भेजें, या बताएं कौन सा सामान ऑर्डर करना है।",
+            "Details ke liye number bhejein, ya bataiye kaunsa item order karna hai.",
+        )
+        return f"{head}\n{rows}\n{tail}"
+
+    def image_not_matched(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "I couldn't match this photo to an exact synthetic catalogue sample. This offline demo "
+            "doesn't recognize arbitrary photos yet. Please describe the product or send its name.",
+            "यह फ़ोटो किसी सिंथेटिक कैटलॉग सैंपल से नहीं मिली। यह ऑफ़लाइन डेमो अभी अन्य फ़ोटो पहचान "
+            "नहीं सकता। कृपया सामान का नाम या विवरण भेजें।",
+            "Yeh photo exact synthetic catalogue sample se match nahi hui. Offline demo abhi random "
+            "photos nahi pehchanta. Kripya product ka naam ya description bhejein.",
+        )
+
     def choose_variant(self, product: Product, lang: Language) -> str:
         rows = "\n".join(
             f"{i}. {v.label} - {inr(v.price)}" for i, v in enumerate(product.variants, 1)

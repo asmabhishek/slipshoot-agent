@@ -51,8 +51,16 @@
         <form id="inbound">
           <label>Prospect name <input name="name" value="Test Prospect" required></label>
           <label>Prospect phone <input name="from" type="tel" value="12025550123" required></label>
-          <label>Message type <select name="type"><option value="text">Text</option><option value="image">Image reference</option></select></label>
-          <label>Message text or image media ID <textarea name="content" rows="3" required>I'd like a quote.</textarea></label>
+          <label>Message type <select name="type"><option value="text">Text</option><option value="image">Photo</option></select></label>
+          <label id="contentLabel">Message text <textarea name="content" rows="3" placeholder="Type a message"></textarea></label>
+          <label id="imageFileLabel" hidden>Product photo (JPEG, PNG or WebP; up to 5 MB)
+            <input name="imageFile" type="file" accept="image/jpeg,image/png,image/webp">
+          </label>
+          <p id="imageHelp" hidden>Offline demo: only the exact synthetic sample images below are recognized. Your photo stays in this browser; only its SHA-256 fingerprint is sent.</p>
+          <div id="imagePreview" hidden></div>
+          <div id="sampleImages" class="sample-images" hidden>
+            <h3>Synthetic catalogue samples</h3>
+          </div>
           <label>Meta ad ID (optional) <input name="adId" inputmode="numeric"></label>
           <label>Message age (hours) <input name="ageHours" type="number" min="0" max="168" value="0" required></label>
           <button type="submit">Send enquiry</button>
@@ -67,7 +75,7 @@
     </div>
     <section class="history">
       <h2>Conversations</h2>
-      <p>Messages as the prospect would see them. Outbound status updates as you emit status webhooks.</p>
+      <p>Messages as the prospect would see them. Catalogue references appear as local WhatsApp-style product cards; these are simulator visuals, not live Meta product messages.</p>
       <div id="chats" class="chat"></div>
     </section>
     <section class="history">
