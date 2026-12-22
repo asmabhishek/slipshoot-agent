@@ -121,6 +121,25 @@ def _parse(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+_INTEREST_INTENTS = {"add_item", "product_info", "browse", "view_cart", "confirm"}
+
+
+def _status_events(
+    reply: agent_runtime.AgentReply, intent: str | None
+) -> list[lead_core.AgentEvent]:
+    """What one answered turn tells us about the lead, for its status."""
+    events: list[lead_core.AgentEvent] = ["replied"]
+    if intent in _INTEREST_INTENTS or reply.step in agent_runtime.CART_STEPS:
+        events.append("showed_interest")
+    if reply.order_confirmed:
+        events.append("order_confirmed")
+    if reply.consent_change == "opt_out":
+        events.append("opted_out")
+    elif reply.consent_change == "opt_in":
+        events.append("opted_in")
+    return events
+
+
 class ConversationFlow:
     def __init__(
         self,
@@ -228,6 +247,12 @@ class ConversationFlow:
                 )
                 if reply.handover_reason:
                     handover_tasks.create_task(conn, lead.id, "handover", reply.handover_reason)
+                lead_core.agent_update(
+                    conn,
+                    lead.id,
+                    _status_events(reply, understanding.intent if understanding else None),
+                    moment,
+                )
                 plan_followups(
                     conn, self._followups, conversation_id, phone, inbound_id, reply, moment
                 )
@@ -247,7 +272,7 @@ class ConversationFlow:
             raise ValueError("No speech was recognised in the audio")
         now = datetime.now(UTC).isoformat()
         with self._db.transaction() as conn:
-            lead, _ = lead_core.upsert_whatsapp_lead(conn, phone, None, None)
+            lead, _ = lead_core.upsert_whatsapp_lead(conn, phone, None, None, channel="voice")
             conversation_id = _ensure_conversation(conn, lead.id, "voice", now)
             request = self._agent.request_for(conn, conversation_id, transcript)
         understanding = self._agent.interpret(request)
@@ -276,6 +301,9 @@ class ConversationFlow:
             )
             if reply.handover_reason:
                 handover_tasks.create_task(conn, lead.id, "handover", reply.handover_reason)
+            lead_core.agent_update(
+                conn, lead.id, _status_events(reply, understanding.intent), datetime.now(UTC)
+            )
         spoken = spoken_text(reply.text, reply.language)
         return VoiceTurnResult(transcript, reply.text, spoken, self._voice.synthesize(spoken))
 
@@ -443,6 +471,8 @@ class ConversationFlow:
         with self._db.transaction() as conn:
             if outcome in ("sent",) or outcome.startswith("already:"):
                 scheduler.finish(conn, entry.id, "done", f"message:{message_id}", self._clock())
+                if outcome == "sent":
+                    lead_core.agent_update(conn, row["lead_id"], ["reminder_sent"], self._clock())
             else:
                 scheduler.finish(conn, entry.id, "skipped", outcome, self._clock())
 

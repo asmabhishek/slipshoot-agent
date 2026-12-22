@@ -18,7 +18,7 @@ The two source documents are treated as **one requirement**: the business brief 
 
 - **MUST / SHOULD / MAY** have their usual meanings.
 - **Phase:** **P0** = pilot (first release), **P1** = next, **P2** = later. A requirement without a phase is cross-cutting and applies from P0.
-- **[Brief]** = requested in the original business brief. **[Proposal]** = added by the service proposal. **[Pilot]** = decided after review for the handicraft pilot. **[New]** = added by this consolidation. Untagged items combine several of these.
+- **[Brief]** = requested in the original business brief. **[Proposal]** = added by the service proposal. **[Pilot]** = decided after review for the handicraft pilot. **[New]** = added by this consolidation. **[Decision OQ-xxx]** = answer to an open question. **[Decision 2026-12-22]** = lead-management requirements agreed with the product owner on that date. Untagged items combine several of these.
 - IDs (`FR-…`, `NFR-…`) are stable references for planning and tests.
 - Things not yet decided are listed in section 14 with a recommended default. They restrict the affected feature; they do not silently change the product promise.
 
@@ -58,8 +58,8 @@ The two source documents are treated as **one requirement**: the business brief 
 | Role | Needs |
 |---|---|
 | **Prospect** (individual shopper/home buyer, decorator or decor retailer — *to be confirmed*) | Fast, correct, language-appropriate answers; control over how/if they are contacted; no repetition. |
-| **Sales representative** | Qualified context, alerts for buying signals, assigned callbacks, ability to take over any conversation. |
-| **Sales manager** | Pipeline, response times, follow-up backlog by owner, conversion and attribution. |
+| **Sales representative** | Qualified context, alerts for buying signals, assigned callbacks, ability to take over any conversation. Adds leads by hand for staff-handled channels (LinkedIn, personal calls, meetings), changes lead status and receives follow-up reminders. **[Decision 2026-12-22]** |
+| **Sales manager** | Pipeline, response times, follow-up backlog by owner, conversion and attribution. Assigns leads to salespeople. **[Decision 2026-12-22]** |
 | **Content owner (product/claims)** | Approves catalogue, claims, price guidance; controls versions. |
 | **Compliance/privacy owner** | Defines contact rules per market and channel; reviews recording/retention; handles opt-outs and data requests. |
 | **Administrator/operator** | Configures channels, cadences, scoring rules and users; monitors failures and spend. |
@@ -69,8 +69,8 @@ The two source documents are treated as **one requirement**: the business brief 
 
 | Entity | Meaning and key rules |
 |---|---|
-| **Lead (enquiry)** | One external enquiry event with source, campaign, receipt time, raw payload and external reference. Repeated delivery of the same event is **not** a new lead. |
-| **Contact / Account** | The person and (optionally) the organisation. Phone, email and channel handles are identifiers. A shared number alone is not proof of the same person; uncertain matches go to review. |
+| **Customer (Contact / Account)** | The person and (optionally) the organisation. **One customer has many leads (enquiries).** The customer holds its identities: phone, email and platform handles (WhatsApp, Instagram, LinkedIn profile URL), plus a preferred channel that staff may set. An exact identity match attaches to the existing customer automatically; name-only or unclear matches go to review (FR-ID-1 to FR-ID-3). Behaviour measures (enquiries, conversions, "price checker" label, multi-platform "hot" flag) are kept per customer (FR-LEAD-5, FR-LEAD-6). **[Decision 2026-12-22]** |
+| **Lead (enquiry)** | One enquiry by a customer, with source platform, campaign, contact channel, receipt time, raw payload, external reference, lead status, assigned salesperson and follow-up date. Repeated delivery of the same event is **not** a new lead. A new message continues the customer's last lead while it is open; if the last lead is Confirmed or Rejected, a new lead is created under the same customer and the closed lead stays closed (FR-ID-5). **[Decision 2026-12-22]** |
 | **Opportunity** | A potential sale for one contact/account and offering. A second enquiry from an existing customer is not automatically a duplicate opportunity. |
 | **Conversation / Message / Call** | Channel-level interaction history with direction, language, timestamps, delivery status, and summary. Conversation channel is separate from acquisition source. |
 | **Qualification** | Structured answers and the exact status of each field (provided, unknown, declined, not asked), plus outcome, reasons and next step. |
@@ -91,13 +91,32 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 - Stages may be skipped (a buyer can purchase without a demo); a missed call is not a loss. At every stage the system MUST allow human ownership, opt-out, next action, reason codes and a complete activity history.
 - Stage transitions MUST be validated by a state machine so late or out-of-order events cannot regress or reopen a lead (for example, a late "attempted" event must not reopen an opted-out lead or undo a booking).
 
+### 4.2 Lead status (sales working status) **[Decision 2026-12-22]**
+
+Sales staff work with one **lead status** per lead. It is a working view over the separate tracks in section 4.1 and principle 2.3.1; it does not replace them. The consent track stays authoritative for contact permission, and the commercial record stays authoritative for orders and revenue (section 7).
+
+| Lead status | Lifecycle stages (4.1) and other tracks | Leads list tab |
+|---|---|---|
+| **New** | Captured → de-duplicated → contact policy checked → contact queued | Open |
+| **Contacted** | Attempted / reached; no clear interest yet | Open |
+| **Interested** | Qualifying, qualified, meeting/demo offered or booked, quotation requested/issued, negotiating | Open |
+| **Waiting for customer** | Information sent or question asked; waiting for the customer's reply (follow-up cadence may run, section 5.9) | Open |
+| **Confirmed (order placed)** | Won | Confirmed |
+| **Rejected / lost** | Disqualified, declined or lost | Rejected |
+| **Not reachable** | Not reached after the permitted attempts (a missed call alone is not a loss) | To be confirmed (OQ-B20) |
+| **Opted out** | Consent track: opt-out recorded (FR-CON-2) | To be confirmed (OQ-B20) |
+
+- The agent sets the status automatically through a state-machine-validated tool; staff can change it in the portal. Every change is kept in the lead's history (FR-LEAD-3).
+- Changing the status away from **Opted out** does not lift the suppression; only the consent workflow can (FR-CON-2, FR-CON-5).
+- A closed lead (Confirmed or Rejected) is never reopened automatically; a new message creates a new lead under the same customer (FR-ID-5).
+
 ## 5. Functional requirements
 
 ### 5.1 Lead capture and ingestion
 
 | ID | Requirement | Phase |
 |---|---|---|
-| FR-CAP-1 | The system MUST capture leads from enabled sources: WhatsApp, Instagram, Google Ads, Meta Ads **[Pilot]**; website forms, email, inbound/missed calls and the existing customer/lead database **[Brief]**. Sources not yet enabled MUST be addable without changing the lead model. | P0 for pilot sources; P1/P2 others |
+| FR-CAP-1 | The system MUST capture leads from enabled sources: WhatsApp, Instagram, Google Ads, Meta Ads **[Pilot]**; website forms, email, inbound/missed calls and the existing customer/lead database, including spreadsheet import **[Brief]**; and leads that staff add by hand, including LinkedIn, personal phone calls and meetings (FR-LEAD-7) **[Decision 2026-12-22]**. Sources not yet enabled MUST be addable without changing the lead model. After WhatsApp, sources are added one at a time in this order: Meta/Instagram ads, Instagram messages, Google Ads, website form, email, spreadsheet import (each in its own phase below). **[Decision 2026-12-22]** | P0 for pilot sources and manual entry; P1/P2 others |
 | FR-CAP-2 | Each source MUST be normalised into a common lead schema retaining the original payload, source, campaign/ad identifiers when available, and receipt time. | P0 |
 | FR-CAP-3 | Ingestion endpoints MUST validate authenticity (signature/secret), persist the event, return quickly, and defer processing to asynchronous jobs. A downstream provider outage MUST NOT lose a lead. | P0 |
 | FR-CAP-4 | Each external event MUST have an idempotency key; unique constraints MUST prevent duplicate leads and repeated outreach sequences from repeated delivery. | P0 |
@@ -110,9 +129,11 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 
 | ID | Requirement | Phase |
 |---|---|---|
-| FR-ID-1 | The system MUST match leads to existing contacts by normalised phone number, email and channel handle using documented rules. | P0 |
-| FR-ID-2 | Ambiguous matches MUST go to a review queue rather than merge automatically. | P0 |
-| FR-ID-3 | Merges MUST preserve full history and be reversible/auditable. | P1 |
+| FR-ID-1 | The system MUST match leads to existing customers by normalised phone number, email and platform handle (WhatsApp, Instagram, LinkedIn profile URL) using documented rules. An **exact** match on any of these MUST attach the lead to the existing customer automatically. **[Decision 2026-12-22]** (A shared phone number can join two people; this is an accepted risk, section 13.) | P0 |
+| FR-ID-2 | Name-only, partial or otherwise unclear matches MUST go to a review queue rather than merge automatically. Until a reviewer confirms the match, the records stay separate and share no conversation context (FR-AGT-8). **[Decision 2026-12-22]** | P0 |
+| FR-ID-3 | Every merge, automatic or reviewed, MUST be audited, preserve full history and be reversible (a split restores the original customers, leads and identities). **[Decision 2026-12-22]** (moved from P1 because exact matches now merge automatically) | P0 |
+| FR-ID-4 | A customer MUST be able to hold many leads and many identities. Staff MUST see the customer's timeline across all leads and channels, including staff-entered notes and pasted chats (FR-LEAD-7). **[Decision 2026-12-22]** | P0 |
+| FR-ID-5 | A new message from a known customer MUST continue the customer's last lead if it is open. If the last lead is Confirmed or Rejected, the system MUST create a new lead under the same customer; the closed lead stays closed and is never reopened automatically. **[Decision 2026-12-22]** | P0 |
 
 ### 5.3 Consent, contact policy and suppression
 
@@ -123,6 +144,8 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 | FR-CON-3 | A policy engine MUST evaluate, per market and channel, permitted hours, frequency caps, required identification/AI disclosure, template/messaging-window rules, and recording rules **before every outbound action**. If a rule is missing or unapproved, the affected activity MUST remain disabled. | P0 |
 | FR-CON-4 | Replying to an inbound message opens only the channel-specific interaction window that the platform allows; the system MUST NOT treat it as broader permission. | P0 |
 | FR-CON-5 | Contact restrictions MUST override scores, imports and any stale record claiming contact is allowed. | P0 |
+| FR-CON-6 | The agent and staff tools MUST contact a customer only on a channel where the customer gave consent/opt-in or wrote first (within that platform's rules, FR-CON-4), per WhatsApp rules and the applicable privacy law (e.g., DPDP; market confirmation in OQ-B01). **[Decision 2026-12-22]** | P0 |
+| FR-CON-7 | Moving a conversation to another channel MUST happen only after the customer agrees (e.g., "Shall I send the details on WhatsApp?"). The agreement MUST be recorded as consent evidence for that channel (FR-CON-1). **[Decision 2026-12-22]** | P0 |
 
 ### 5.4 Channels
 
@@ -137,6 +160,9 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 | FR-CH-6 | **Voice (outbound and inbound):** natural, professional AI calls that contact new leads quickly; inbound call handling; transfer to a person; recording/transcription only where legally permitted; summary written to the lead. | P1/P2 (Hindi and English quality validated before enablement) |
 | FR-CH-7 | Inbound capture MUST be enable-able independently of outbound campaigns for every channel. | P0 |
 | FR-CH-8 | Each channel MUST be enabled only after documented readiness evidence (test submissions, attribution, duplicate delivery, failure handling). | P0 |
+| FR-CH-10 | **LinkedIn, personal calls and meetings are staff-handled channels.** The system MUST NOT automate LinkedIn (ordinary apps have no messaging API, and automating an account breaks LinkedIn's terms). Staff add these leads by hand with the LinkedIn profile URL and paste or summarise the chat (FR-LEAD-7). Agent help on these chats is not in the first version (OQ-B18); a browser extension to capture LinkedIn chats needs a terms review first (OQ-B19). **[Decision 2026-12-22]** | P0 |
+| FR-CH-11 | **Channel selection.** A reply MUST go on the channel the customer's message came from. Agent-started contact (first contact, follow-ups, reminders) MUST use the customer's preferred channel; if none is set, the first permitted channel in this order: **WhatsApp > Phone call > Email > Instagram messages**. Channels that are not enabled, not permitted (FR-CON-6) or suppressed are skipped. **[Decision 2026-12-22]** | P0 |
+| FR-CH-12 | Staff MUST be able to set a preferred channel per customer that overrides the automatic choice in FR-CH-11. The override MUST NOT bypass consent, opt-out or the policy engine, and changes are audited. **[Decision 2026-12-22]** | P0 |
 
 ### 5.5 Conversation behaviour
 
@@ -149,6 +175,7 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 | FR-AGT-5 | Tone MUST be natural and professional, concise for messaging, and adapt to individual versus business buyers. | P0 |
 | FR-AGT-6 | Repeated misunderstanding, a sensitive complaint or abusive content MUST trigger escalation. | P0 |
 | FR-AGT-7 | The agent MUST NOT claim a booking, handover or follow-up that the system has not confirmed. | P0 |
+| FR-AGT-8 | The agent MUST use the customer's conversation history from all channels as context and MAY say so (e.g., "I see your query came from Instagram; as you prefer WhatsApp, we can continue here."). This applies **only to confirmed (exactly matched or reviewed) identities**, never to matches still in the review queue (privacy). **[Decision 2026-12-22]** | P0 |
 
 ### 5.6 Knowledge and objection handling
 
@@ -199,7 +226,7 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 | FR-FU-4 | Before each attempt, the system MUST re-check replies, opt-out, disqualification, booking, ownership, channel policy and whether the opportunity is still active. A reply, opt-out, booking, disqualification or human takeover MUST stop or change the sequence as configured. | P0 |
 | FR-FU-5 | A booking ends prospecting reminders but MAY start appointment reminders where permitted. Manual handover MUST pause conflicting automation. | P1 |
 | FR-FU-6 | Scheduled work MUST be persisted (due time, owner, status) and survive restarts; after an outage, due work MUST be recovered with current policy re-evaluated, without releasing an unsafe burst of late contacts. | P0 |
-| FR-FU-7 | The actual intervals, attempt limits and channel order are business inputs (section 14), not hard-coded. | P0 |
+| FR-FU-7 | The actual intervals and attempt limits are business inputs (section 14), not hard-coded. Channel order follows FR-CH-11 and FR-CH-12 **[Decision 2026-12-22]**. | P0 |
 
 ### 5.10 Quotation follow-up
 
@@ -251,6 +278,22 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 | FR-ADM-4 | A kill switch per channel and for all outbound AI activity. | P0 |
 | FR-ADM-5 | Prompt, model and policy versions MUST be tracked and linked to conversations. | P0 |
 
+### 5.15 Lead management **[Decision 2026-12-22]**
+
+> Build order: lead status and list → customer with many leads and identity matching → rejection summary, behaviour and hot flag → manual leads, assignment and reminders → channel consent and selection → new sources one by one. See [Foundation stories](./Foundation_Stories.md) epic E8.
+
+| ID | Requirement | Phase |
+|---|---|---|
+| FR-LEAD-1 | The portal MUST show **one leads list** (no separate tables) with tabs **Open / Confirmed / Rejected** and filters for status, source platform, contact channel, date range and assigned salesperson, plus search by name or phone. | P0 |
+| FR-LEAD-2 | Each lead MUST have one of these statuses: **New, Contacted, Interested, Waiting for customer, Confirmed (order placed), Rejected / lost, Not reachable, Opted out**, mapped to the lifecycle as in section 4.2. | P0 |
+| FR-LEAD-3 | The agent MUST set the status automatically; sales staff MUST be able to change it in the portal. Every change MUST be kept in the lead's history (who or which agent, when, from, to, note). The agent MUST NOT set **Confirmed (order placed)** from customer intent alone (section 2.2, FR-QT-3); who may set it is open (OQ-B20). | P0 |
+| FR-LEAD-4 | When a lead becomes **Rejected / lost**, the system MUST store a summary of the conversation and the customer's sentiment, drafted by the agent and editable by staff (edits audited), instead of a mandatory reason pick-list. | P0 |
+| FR-LEAD-5 | **Customer behaviour:** the system MUST count each customer's enquiries (leads), conversions (Confirmed leads) and price questions, and MUST label a customer **"price checker"** when they often ask prices but rarely buy, using a configurable rule (thresholds in OQ-B21). Counts MUST trace to individual leads. The measures are used to track trust in products. | P0 |
+| FR-LEAD-6 | **Multi-platform hot flag:** a customer seen on two or more platforms (confirmed identities only, FR-ID-1/2) MUST be flagged **hot** and sales MUST be notified (FR-HAND-5). Notifications MUST be capped to avoid flooding (cap in OQ-B21). The agent keeps the conversation going until a person takes over (FR-HAND-4). This flag is separate from the hot/warm/cold score (FR-SCORE-1, OQ-B07). | P0 |
+| FR-LEAD-7 | **Manual leads:** staff MUST be able to add a lead by hand in the portal (e.g., LinkedIn, personal call, meeting), with the customer's details, the LinkedIn profile URL where relevant, and the chat pasted or summarised. The entry MUST go through identity matching (FR-ID-1/2) and appear in the customer's timeline, marked as staff-entered. | P0 |
+| FR-LEAD-8 | A **manager MUST be able to assign** (and reassign) leads to salespeople; assignments are audited and drive the "assigned salesperson" filter and access (FR-ADM-2). | P0 |
+| FR-LEAD-9 | The portal MUST **remind the assigned salesperson** when a lead's follow-up date is due and show overdue follow-ups. These staff reminders are separate from the automated cadence (section 5.9). | P0 |
+
 ## 6. Non-functional requirements
 
 | ID | Area | Requirement |
@@ -284,9 +327,9 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 
 ### 8.1 P0 — Handicraft pilot (first release)
 
-**In scope:** one business; Hindi and English only **[Decision OQ-B16]**; first route **WhatsApp**, including Meta click-to-WhatsApp leads **[Decision OQ-B03]** (simulated during local development, live in production), with Instagram DMs, Google Ads lead forms and Meta lead forms added once the first route is proven; common lead schema; idempotent ingestion; identity matching; consent/opt-out and policy engine; approved catalogue knowledge base; query-first qualification; information-sent follow-up cadence; human handover with context pack; operations dashboard with response-time measures; admin configuration; audit.
+**In scope:** one business; Hindi and English only **[Decision OQ-B16]**; first route **WhatsApp**, including Meta click-to-WhatsApp leads **[Decision OQ-B03]** (simulated during local development, live in production), then sources added one at a time once the first route is proven: Meta/Instagram ads, Instagram messages, Google Ads (website form, email and spreadsheet import follow in their own phases) **[Decision 2026-12-22]**; common lead schema; idempotent ingestion; identity matching with customer → many leads and a duplicate review queue; lead management (leads list and statuses, rejection summary, customer behaviour, hot flag, manual leads including LinkedIn, manager assignment, follow-up reminders, section 5.15); consent/opt-out, channel selection and policy engine; approved catalogue knowledge base; query-first qualification; information-sent follow-up cadence; human handover with context pack; operations dashboard with response-time measures; admin configuration; audit.
 
-**Out of scope for P0 (designed for, not built):** voice calls, calendar booking, quotation follow-up, ERP/CRM sync, old-lead reactivation, multi-tenant operation, revenue attribution beyond what the chosen commercial record supports.
+**Out of scope for P0 (designed for, not built):** voice calls, calendar booking, quotation follow-up, ERP/CRM sync, old-lead reactivation, multi-tenant operation, revenue attribution beyond what the chosen commercial record supports, any LinkedIn automation (FR-CH-10), agent assistance on staff-handled chats (OQ-B18) and a LinkedIn capture browser extension (OQ-B19).
 
 **Pilot walkthrough:** A shopper asks about a handicraft item in Hindi on WhatsApp after seeing an ad → the agent identifies the item and question, answers from approved catalogue material, records name/contact and what it sent → if no reply, follows up per cadence → on reply, opt-out or handover the sequence stops/changes → the same journey is repeated in English → a person receives a complete handover when needed.
 
@@ -337,6 +380,7 @@ Critical path: platform permissions and business-account verification (WhatsApp/
 | **WhatsApp** | **WhatsApp Business Platform (Cloud API)**, directly or via an approved BSP (decided before production, OQ-A09). **Local: WhatsApp simulator** behind the same adapter **[Decision OQ-B03, OQ-A09 interim]** | Official channel; templates, opt-in, session windows. The simulator allows end-to-end work before account verification. |
 | **Meta / Instagram** | **Meta Graph API / Lead Ads webhooks**, click-to-WhatsApp referral data, Instagram Messaging API where eligible | Official ingestion; app review and business verification are critical-path. |
 | **Google Ads** | Google Ads **lead-form webhook** (or supported API route) | Authenticated delivery with campaign attribution. |
+| **LinkedIn** | **No integration.** Staff enter leads and chats by hand in the portal **[Decision 2026-12-22]** | LinkedIn offers no messaging API for ordinary apps, and automating an account breaks its terms (FR-CH-10). |
 | **Email** (P1) | Email provider API/webhooks (Gmail/Microsoft 365 or a transactional provider); IMAP only where appropriate | Threading, bounce handling, safe attachment handling. |
 | **Voice** (P1/P2) | Specialist voice-agent platform (candidates: **Vapi, Retell AI** or equivalents; see [Core engine architecture](./Core_Engine_Architecture.md) section 7.7) + market-appropriate telephony/SIP provider (candidates: Twilio, Telnyx, Plivo or a local provider such as Exotel, depending on the market) | Specialist low-latency speech stack; select after a proof of concept covering Hindi/English quality, number availability, transfer, recording, data processing and cost. No custom real-time voice stack. |
 | **Calendar** (P1) | **Google Calendar API or Microsoft Graph** with transactional booking logic | Live availability; avoid double-booking. |
@@ -350,13 +394,13 @@ Critical path: platform permissions and business-account verification (WhatsApp/
 ### 9.2 Logical architecture
 
 ```
-Lead sources: WhatsApp / Instagram / Meta Ads / Google Ads / Web / Email / Phone / Existing data
-        │  Official webhooks, APIs, provider events or controlled imports
+Lead sources: WhatsApp / Instagram / Meta Ads / Google Ads / Web / Email / Phone / Existing data (spreadsheet) / Staff-entered (LinkedIn, calls, meetings)
+        │  Official webhooks, APIs, provider events, controlled imports or portal entry
         ▼
 Ingestion API (FastAPI)  → verify signature → persist raw event → idempotency check → return fast
         │  transactional outbox → managed queue
         ▼
-Workers: normalise → identity match → consent/source record → policy check → next action
+Workers: normalise → identity match (customer → leads) → consent/source record → policy check → next action
         ▼
 Sales core (modular monolith)
   ├─ Lead lifecycle / state machine      ├─ Qualification & scoring
@@ -430,6 +474,7 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | Quality | Escalation rate, unsupported-answer rate, incorrect-claim reviews, repeat-contact rate, failed bookings. A justified escalation is not a failure. |
 | Conversion / revenue | Named transition, cohort and window; orders/revenue matched by documented rules; unmatched shown. Revenue counted only from confirmed commercial records. |
 | Cost | Pilot cost ÷ distinct reached / qualified / confirmed-demo leads; show call minutes, answer rate, message mix and takeover effort. Zero denominator = "not available". |
+| Customer behaviour | Per customer: enquiries = leads; conversions = leads with status Confirmed; price questions = leads where a price was asked. "Price checker" and the hot-lead notification cap use configurable thresholds (OQ-B21). Every count traces to individual leads. **[Decision 2026-12-22]** |
 
 ## 12. Acceptance criteria
 
@@ -448,6 +493,10 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | A11 | Exit test | Representative leads with history, approved content and workflow definitions exported in documented formats. |
 | A12 | AI evaluation | Golden Hindi/Hinglish/English sets (including objections and adversarial prompts) pass agreed thresholds before release. |
 | A13 | Load and failure | Expected growth and burst traffic tested against targets agreed in discovery. |
+| A14 | Identity and returning customers | Exact phone/email/handle match attaches to the existing customer; a name-only match goes to review and shares no context; a merge can be undone with history intact; a message after Confirmed/Rejected creates a new lead under the same customer and leaves the closed lead closed. |
+| A15 | Leads list and status | Tabs and every filter (status, source platform, contact channel, date range, assigned salesperson, name/phone search) return the right leads; agent and staff status changes appear in history; leaving Opted out does not lift suppression; a rejected lead has an editable summary and sentiment. |
+| A16 | Channel selection | Replies go on the inbound channel; agent-started contact uses the preferred channel, else WhatsApp > Phone call > Email > Instagram messages, skipping non-permitted channels; a channel switch happens only after the customer agrees. |
+| A17 | Staff-handled LinkedIn lead | Staff add a lead with a LinkedIn URL and pasted chat; it matches the right customer and shows in the timeline; a manager assigns it; the salesperson is reminded on the follow-up date; no LinkedIn automation exists. |
 | *P1+* | Booking, voice, quotation, ERP | Slot conflict yields at most one confirmed booking and no false confirmation; real call/transfer tests in the target market; "ready to order" alerts sales without counting revenue; sync is auditable, recoverable and duplicate-free. |
 
 ## 13. Risks and mitigations
@@ -467,10 +516,14 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | Misleading revenue attribution | Define rules; match orders to lead IDs; show unmatched. |
 | Vendor lock-in or data inaccessibility | Adapter interfaces; contractual export/ownership; exit test. |
 | Over-engineering for assumed scale | Modular monolith; scale-on-evidence triggers (section 9.5). |
+| **Accepted risk — exact phone match merges automatically (FR-ID-1).** A shared number (family, shop) can join two different people, replacing the earlier "shared number is not proof" rule. Owner: product owner (accepted 2026-12-22). | Every merge audited and reversible (FR-ID-3); staff can split; cross-channel context only for confirmed identities (FR-AGT-8). |
+| LinkedIn account restriction if chats are automated | No LinkedIn automation (FR-CH-10); browser extension only after a terms review (OQ-B19). |
+| Hot-lead notifications flood sales | Notification cap (FR-LEAD-6, OQ-B21). |
+| Another person's history shown through a wrong match | Name-only matches stay in review and share no context (FR-ID-2, FR-AGT-8). |
 
 ## 14. Open decisions (with recommended defaults)
 
-> **Tracked in [Open_Questions.md](./Open_Questions.md)** (items below are OQ-B01 to OQ-B16; OQ-B17 was added later; foundation, architecture and security questions are OQ-A01 to OQ-A18). **When a question is resolved, this document MUST be updated** in the sections listed against that question, and the [Foundation stories](./Foundation_Stories.md) updated to match. The `requirements-steward` agent and `resolve-open-questions` skill (in `.github/`) automate this.
+> **Tracked in [Open_Questions.md](./Open_Questions.md)** (items below are OQ-B01 to OQ-B16; OQ-B17 to OQ-B21 were added later; foundation, architecture and security questions are OQ-A01 to OQ-A18). **When a question is resolved, this document MUST be updated** in the sections listed against that question, and the [Foundation stories](./Foundation_Stories.md) updated to match. The `requirements-steward` agent and `resolve-open-questions` skill (in `.github/`) automate this.
 
 | # | Decision | Recommended default |
 |---|---|---|
@@ -510,6 +563,7 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | Proposal — dashboard/measures/unit economics | 5.13, 11 |
 | Proposal — roadmap, budget, risks, go-live checklist, decisions | 8, 13, 12, 14 |
 | Pilot decisions (handicraft, Hindi/English, sources, query-first discovery, information-sent follow-up, faster first contact) | 1, 5.1, 5.5, 5.7, 5.9, 5.13, 8.1, 12 |
+| Lead-management decisions 2026-12-22 (status and list, customer → many leads, identity, channel and consent, LinkedIn and staff-handled channels) | 3, 4, 4.2, 5.1–5.5, 5.9, 5.15, 8.1, 9.1, 9.2, 11, 12, 13 |
 
 ## 16. Glossary
 
@@ -532,3 +586,4 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | 2026-12-11 | v0.1 — consolidated requirements and technical stack from both source documents plus pilot decisions. | — | All |
 | 2026-12-11 | Added links to foundation stories and open questions; added update rule to section 14. | — | 14, 17, 18 |
 | 2026-12-14 | Local-development focus; Azure and Azure AI Foundry chosen; WhatsApp first channel with local simulator (new FR-CH-9); Hindi/English only; deferred foundation questions use provisional defaults. | OQ-A01, A06, A08, B03, B16 (A09 interim) | Header, 5.4, 5.5, 8.1, 8.5 (new), 9.1, 9.4, 13, 14, 18 |
+| 2026-12-22 | Lead management agreed with the product owner: customer → many leads; lead status mapped to the lifecycle (new 4.2); exact-match auto-merge, name-only to review, reversible merges (FR-ID-1–3 revised, FR-ID-3 now P0; new FR-ID-4, 5); consent and channel switch (new FR-CON-6, 7); LinkedIn staff-handled, channel selection and preferred-channel override (new FR-CH-10–12); cross-channel context for confirmed identities (new FR-AGT-8); new section 5.15 (FR-LEAD-1–9: list and filters, statuses, history, rejection summary and sentiment, price checker, multi-platform hot flag, manual leads, assignment, reminders); source order; accepted risk for shared phone numbers; new acceptance A14–A17. Raised OQ-B18 to B21. | — (new OQ-B18–B21 raised) | 1, 3, 4, 4.2 (new), 5.1–5.5, 5.9, 5.15 (new), 8.1, 9.1, 9.2, 11, 12, 13, 14, 15, 18 |

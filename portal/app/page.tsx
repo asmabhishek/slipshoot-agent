@@ -61,7 +61,7 @@ export default function Home() {
       <p className="eyebrow">LOCAL DEVELOPMENT / NO SIGN-IN YET</p>
       <h1>Sales agent portal</h1>
       <p className="muted">
-        Phone numbers are masked. Refreshes every 3 seconds. <Link href="/profile">Business profile →</Link>
+        Phone numbers are masked. Refreshes every 3 seconds. <Link href="/leads">Leads →</Link>{" · "}<Link href="/profile">Business profile →</Link>
       </p>
       {message && <p className={`notice${message.error ? " error" : ""}`} role="status">{message.text}</p>}
 

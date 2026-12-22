@@ -38,8 +38,9 @@ def columns(db: Database, table: str) -> list[str]:
 def test_a_new_database_gets_every_module_at_its_latest_version(tmp_path: Path) -> None:
     db = Database(f"sqlite:///{tmp_path / 'new.db'}")
     applied = db.migrate(MODULES)
-    assert len(applied) == len(MODULES) + 1  # each baseline, plus the message.purpose migration
+    assert len(applied) == len(MODULES) + 2  # each baseline, message.purpose and lead status
     assert "purpose" in columns(db, "message")
+    assert "status" in columns(db, "lead")
     assert db.migrate(MODULES) == []  # running it again changes nothing
     status = {r["module"]: (r["database"], r["code"]) for r in db.migration_status(MODULES)}
     assert status["conversation_flow"] == (2, 2) and status["audit"] == (1, 1)

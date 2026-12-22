@@ -64,16 +64,18 @@ def upsert_whatsapp_lead(
     phone: str,
     profile_name: str | None,
     referral: dict[str, Any] | None,
+    channel: str = "whatsapp",
 ) -> tuple[Lead, bool]:
-    """One lead per normalised phone number. Acquisition source is kept from first touch."""
+    """One lead per normalised phone number. Acquisition source and first channel are kept from
+    first touch."""
     phone = normalise_phone(phone)
     now = datetime.now(UTC).isoformat()
     source_type = str(referral["source_type"]) if referral and referral.get("source_type") else None
     source_id = str(referral["source_id"]) if referral and referral.get("source_id") else None
     cursor = conn.execute(
-        "INSERT OR IGNORE INTO lead (phone, profile_name, source_type, source_id, created_at, "
-        "updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (phone, profile_name, source_type, source_id, now, now),
+        "INSERT OR IGNORE INTO lead (phone, profile_name, source_type, source_id, first_channel, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (phone, profile_name, source_type, source_id, channel, now, now),
     )
     created = cursor.rowcount == 1
     if not created and source_type:

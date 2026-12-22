@@ -9,20 +9,24 @@ from __future__ import annotations
 
 import base64
 import re
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from salesagent import audit, ingestion, orders, outbox_queue, scheduler
+from salesagent import audit, ingestion, lead_core, orders, outbox_queue, scheduler
 from salesagent.config import LOOPBACK_HOSTS
 from salesagent.contact_policy import list_switches, set_switch
 from salesagent.container import Container
 from salesagent.conversation_flow import (
+    LeadFilter,
     VoiceUnavailable,
     conversation_detail,
+    lead_detail,
     list_conversations,
+    list_leads,
 )
 from salesagent.knowledge import BusinessProfile, ProfileConflict, ProfileError, profile_warnings
 from salesagent.llm_gateway import LlmError, LlmUnavailable
@@ -67,6 +71,70 @@ def conversation(conversation_id: int, request: Request) -> dict[str, Any]:
 def confirmed_orders(request: Request) -> list[dict[str, object]]:
     with _container(request).db.transaction() as conn:
         return orders.list_confirmed(conn)
+
+
+@router.get("/leads")
+def leads(
+    request: Request,
+    status: Annotated[str | None, Query(max_length=200)] = None,
+    source: Annotated[str | None, Query(max_length=40)] = None,
+    channel: Annotated[str | None, Query(max_length=40)] = None,
+    assigned: Annotated[str | None, Query(max_length=80)] = None,
+    created_from: date | None = None,
+    created_to: date | None = None,
+    q: Annotated[str | None, Query(max_length=80)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> dict[str, Any]:
+    """``status`` is one status or several separated by commas (for the Open tab)."""
+    statuses = tuple(s for s in (status or "").split(",") if s)
+    unknown = [s for s in statuses if s not in lead_core.STATUSES]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown status: {', '.join(unknown)}")
+    lead_filter = LeadFilter(
+        statuses, source or None, channel or None, assigned or None, created_from, created_to, q
+    )
+    with _container(request).db.transaction() as conn:
+        return list_leads(conn, lead_filter, limit)
+
+
+@router.get("/leads/{lead_id}")
+def lead(lead_id: int, request: Request) -> dict[str, Any]:
+    with _container(request).db.transaction() as conn:
+        detail = lead_detail(conn, lead_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="No such lead")
+    return detail
+
+
+class LeadStatusChange(BaseModel):
+    status: lead_core.LeadStatus
+    note: str = Field(default="", max_length=lead_core.MAX_NOTE)
+
+
+@router.put("/leads/{lead_id}/status")
+def change_lead_status(lead_id: int, body: LeadStatusChange, request: Request) -> dict[str, Any]:
+    try:
+        with _container(request).db.transaction() as conn:
+            lead_core.staff_update(conn, lead_id, body.status, ACTOR, body.note)
+            detail = lead_detail(conn, lead_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="No such lead") from exc
+    return detail or {}
+
+
+class LeadAssignment(BaseModel):
+    assigned_to: str | None = Field(default=None, max_length=lead_core.MAX_ASSIGNEE)
+
+
+@router.put("/leads/{lead_id}/assignee")
+def assign_lead(lead_id: int, body: LeadAssignment, request: Request) -> dict[str, Any]:
+    try:
+        with _container(request).db.transaction() as conn:
+            lead_core.assign(conn, lead_id, body.assigned_to, ACTOR)
+            detail = lead_detail(conn, lead_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="No such lead") from exc
+    return detail or {}
 
 
 @router.get("/queue")

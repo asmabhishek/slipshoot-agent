@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Partly answered (2026-12-14). Current focus is **local development only**. Most cloud and security questions are deferred until local development succeeds. |
+| **Status** | Partly answered (2026-12-14); lead-management questions added 2026-12-22. Current focus is **local development only**. Most cloud and security questions are deferred until local development succeeds. |
 | **Related** | [Requirements](./AI_Sales_Agent_Requirements.md) · [Foundation stories](./Foundation_Stories.md) |
 | **Owner of answers** | Business owner (with security, compliance and sales owners where indicated) |
 
@@ -40,10 +40,11 @@ The agent **`requirements-steward`** and the skill **`resolve-open-questions`** 
 
 | Tier | Questions | Why |
 |---|---|---|
-| **Now — local development** | OQ-B09, B05, B04, B02, B17 | Sample catalogue content, minimum fields, outcome, prospect segment and a Hindi/Hinglish reviewer shape the local agent, knowledge store and evaluation sets. Defaults can be used until these are answered. |
+| **Now — local development** | OQ-B09, B05, B04, B02, B17, B20, B21 | Sample catalogue content, minimum fields, outcome, prospect segment and a Hindi/Hinglish reviewer shape the local agent, knowledge store and evaluation sets. Lead status edge cases and behaviour thresholds shape the lead-management stories. Defaults can be used until these are answered. |
 | **Before outbound behaviour is finalised** | OQ-B06, B07, B10, B01 | Follow-up cadence, scoring, human coverage and market rules. Locally the policy engine is default-deny, and the simulator sends nothing real. |
 | **Deferred — answer after local success** | OQ-A02, A03, A04, A05, A07, A10, A11, A12, A13, A14, A15, A16, A17, A18 | Azure setup, identity, security targets, CI, recovery, n8n, retention, tenancy, roles, domains, observability, LLM data policy and assurance. |
 | **Before production / go-live** | OQ-A09 (live WhatsApp), B08, B11, B12, B13, B15 | Live channel, commercial system, measurement baseline, volumes, budget and recording policy. |
+| **Later — not in the first version** | OQ-B18, B19 | Agent help on staff-handled chats and a LinkedIn capture extension (needs a terms review). |
 
 ## Part A — Architecture, security and operations (foundation)
 
@@ -79,7 +80,7 @@ These carry over from Requirements section 14 (the number matches: item 1 is OQ-
 | OQ-B04 | **Primary outcome** of a successful conversation. | Buying enquiry handed to sales with context; booking optional. | Feature stories | Req §8.1, FR-FU-2, FR-HAND-*, FR-BOOK-* | Open | |
 | OQ-B05 | **Minimum mandatory fields** before the agent can continue. | Query + name + one contact method (phone or email). | Feature stories | Req FR-QUAL-1, §8.1 | Open | |
 | OQ-B06 | **Follow-up rules:** interval, attempts, quiet hours, owner of unanswered handovers. | Same-day check, then at most 2–3 further attempts in about a week; business-hours only. | PLT-5, CMP-2 | Req FR-FU-*, FR-HAND-3, §14 | Open | |
-| OQ-B07 | **Hot / warm / cold rules.** | Defer scoring to P1; use a simple sales-approved rule set first. | Feature stories | Req FR-SCORE-* | Open | |
+| OQ-B07 | **Hot / warm / cold rules.** | Defer scoring to P1; use a simple sales-approved rule set first. | Feature stories | Req FR-SCORE-* | Open | Note (2026-12-22): a separate multi-platform "hot" flag was agreed (Req FR-LEAD-6); the hot/warm/cold scoring rules remain open. |
 | OQ-B08 | **Commercial and catalogue system of record** (products, stock, orders, payments). | Identify the system; platform stores references only. | PLT-7 | Req §7, FR-INT-*, §10 | Open | |
 | OQ-B09 | **Catalogue, prices and policies:** owner, format, update process. | One named content owner; versioned documents (including images and variants). | AI-4 | Req FR-KB-*, FR-ADM-3, §5.6 | Open | |
 | OQ-B10 | **Human coverage and escalation owners** (hours, names, rota). | Defined rota with a callback commitment time. | Feature stories | Req FR-HAND-*, §3 | Open | |
@@ -90,9 +91,14 @@ These carry over from Requirements section 14 (the number matches: item 1 is OQ-
 | OQ-B15 | **Recording and transcription policy**, and retention. | No recording until approved; text transcripts per retention matrix. | GOV-4, CMP-4 | Req FR-CH-6, NFR-8, §5.4 | Open | |
 | OQ-B16 | **Languages beyond Hindi and English** (e.g., Arabic), and who reviews quality. | Add after the pilot; name a native-speaking reviewer for Hindi/Hinglish now. | — (reviewer moved to OQ-B17) | Req FR-AGT-1, NFR-11, §14 | Resolved | **Hindi and English only** for now; other languages are added later (business owner, 2026-12-14). Naming a native-speaking reviewer is moved to OQ-B17. |
 | OQ-B17 | **Native-speaking Hindi/Hinglish reviewer.** Who reviews Hindi and Hinglish quality and approves the evaluation golden sets? | Name one reviewer before the evaluation thresholds are agreed. | AI-3 | Req §9.4, NFR-13, §13 | Open | Raised 2026-12-14 from OQ-B16. |
+| OQ-B18 | **Agent assistance on staff-handled chats** (LinkedIn, personal calls, meetings): draft replies, summarise pasted chats, suggest status and next step, extract contact details from pasted text. | Not in the first version; review after manual entry (LEAD-4) is in use. Any assistance treats pasted text as untrusted input (SEC-11) and only suggests; staff confirm. | — (not in first version) | Req FR-CH-10, FR-LEAD-7, §8.1; Foundation LEAD-4 | Deferred | Under review; not in the first version (product owner, 2026-12-22). |
+| OQ-B19 | **Browser extension to capture LinkedIn chats** with one click. | Do not build until LinkedIn's terms have been reviewed and the review allows it; manual paste stays the route. | — (later option) | Req FR-CH-10, §8.1, §13; Foundation LEAD-4 | Deferred | Later option; needs a LinkedIn terms review first (product owner, 2026-12-22). |
+| OQ-B20 | **Lead status edge cases.** (a) Which tab shows **Not reachable** and **Opted out** leads? (b) Who may set **Confirmed (order placed)**: staff only, or also the agent when the commercial record confirms an order? (c) When an Opted-out customer writes again, does the message continue the lead or open a new one? | (a) Open tab for Not reachable; Opted out shown under its status filter only. (b) Staff, or automatically from a confirmed commercial record; never from customer intent alone. (c) Treat like a closed lead: new lead; suppression stays until the consent workflow lifts it. | LEAD-1, LEAD-2 (proceed on the default provisionally) | Req §4.2, FR-LEAD-1, FR-LEAD-3, FR-ID-5 | Open | Raised 2026-12-22 from the lead-management decisions (not covered by R1/R2). |
+| OQ-B21 | **Thresholds for "price checker" and the hot-lead notification cap.** How many enquiries with price questions and how few conversions make a "price checker"? How many hot-lead notifications per customer, in what time window? | Configurable values set by sales before the label or notifications go live; label shows the underlying counts. | LEAD-3 (proceed with configurable placeholders) | Req FR-LEAD-5, FR-LEAD-6, §11 | Open | Raised 2026-12-22 from the lead-management decisions; no numbers given yet. |
 ## Change log
 
 | Date | Change | By |
 |---|---|---|
 | 2026-12-11 | Created; 16 foundation questions (Part A) and 16 business questions (Part B, from Requirements §14). | Draft |
 | 2026-12-14 | Resolved OQ-A01 (Azure), OQ-A06 (local development only), OQ-A08 (Azure AI Foundry), OQ-B03 (WhatsApp, simulated locally) and OQ-B16 (Hindi and English only). OQ-A09 deferred with an interim simulator decision. Deferred OQ-A02–A05, A07, A10–A16 until local development succeeds; recommended defaults are used provisionally. Raised OQ-A17, OQ-A18 and OQ-B17. Re-established the priority order for local development. | Business owner (answers); requirements-steward (edits) |
+| 2026-12-22 | Lead-management requirements agreed (Req §4.2, §5.15 and related). Added OQ-B18 (agent assistance on staff-handled chats) and OQ-B19 (LinkedIn capture browser extension), both Deferred. Raised OQ-B20 (lead status edge cases) and OQ-B21 (price-checker and hot-lead notification thresholds). Note added to OQ-B07. | Product owner (decisions); requirements-steward (edits) |

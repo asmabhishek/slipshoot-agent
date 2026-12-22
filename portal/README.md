@@ -17,6 +17,7 @@ scripts\portal.ps1   # portal on http://127.0.0.1:3000
 - **Consent evidence** under each transcript: what permission exists for the customer, for which purpose, and the pointer to the evidence.
 - **Audit trail** of the latest actions (kill switches, replays, order confirmations, denied sends, opt-outs, profile saves and restores).
 - **Business profile** (`/profile`, linked from the home page). Edits the one profile shared by WhatsApp, incoming calls and future providers: identity, voice and tone, languages, greeting, opening hours, hand over to a person, policy text and per-channel overrides. Text fields switch language with the tabs at the top. Saving shows every validation problem at once and any warnings (for example policy text that disagrees with the catalogue's delivery fee). The version history can restore an earlier version as a new one. When a Foundry project is configured, a banner shows the voice agent warming up after each save, then ready with its version, or failed with a retry button.
+- **Leads** (`/leads`, linked from the home page). One list of every lead with tabs (All, Open, Confirmed, Rejected, Opted out) and counts, plus filters for status, where the lead came from, the channel in use, salesperson, date added and a name or phone-digits search. Choosing a lead shows its status history; staff can change the status with a note (for example why it was lost) and assign a salesperson. A closed lead the customer has written to since shows a "new message" flag.
 
 ## How it talks to the backend
 

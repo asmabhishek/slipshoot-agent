@@ -54,7 +54,7 @@ MODULES = [
     ModuleSchema("outbox_queue", outbox_queue.SCHEMA),
     ModuleSchema("ingestion", ingestion.SCHEMA),
     ModuleSchema("scheduler", scheduler.SCHEMA),
-    ModuleSchema("lead_core", lead_core.SCHEMA),
+    ModuleSchema("lead_core", lead_core.SCHEMA, tuple(lead_core.MIGRATIONS)),
     ModuleSchema("orders", orders.SCHEMA),
     ModuleSchema("contact_policy", contact_policy.SCHEMA),
     ModuleSchema("handover_tasks", handover_tasks.SCHEMA),

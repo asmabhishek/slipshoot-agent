@@ -1,0 +1,158 @@
+"""Read views of leads for the portal: one list with filters, and one lead in detail.
+
+Lives here rather than in ``lead_core`` because it joins conversations and orders.
+Phone numbers are always masked; search may use digits from the full number.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any
+
+from salesagent import lead_core
+
+UNASSIGNED = "__none__"
+_CLOSED = ("confirmed", "rejected", "opted_out")
+
+
+@dataclass(frozen=True)
+class LeadFilter:
+    statuses: tuple[str, ...] = ()
+    source: str | None = None
+    channel: str | None = None
+    assigned: str | None = None
+    created_from: date | None = None
+    created_to: date | None = None
+    search: str | None = None
+
+
+_BASE = """
+SELECT l.id, l.phone, l.name, l.profile_name, l.status, l.status_changed_at, l.assigned_to,
+       l.first_channel, l.source_type, l.created_at, c.id AS conversation_id, c.channel,
+       m.body AS last_body, m.direction AS last_direction, m.created_at AS last_at,
+       (SELECT MAX(created_at) FROM message WHERE conversation_id = c.id AND direction = 'in')
+           AS last_inbound_at,
+       (SELECT COUNT(*) FROM sales_order WHERE lead_id = l.id AND status = 'confirmed') AS orders,
+       (SELECT COALESCE(SUM(total), 0) FROM sales_order
+           WHERE lead_id = l.id AND status = 'confirmed') AS order_value
+FROM lead l
+LEFT JOIN conversation c ON c.lead_id = l.id
+LEFT JOIN message m ON m.id = (SELECT MAX(id) FROM message WHERE conversation_id = c.id)
+"""
+
+
+def _where(f: LeadFilter, with_status: bool) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if with_status and f.statuses:
+        clauses.append(f"l.status IN ({', '.join('?' for _ in f.statuses)})")
+        params.extend(f.statuses)
+    if f.source:
+        clauses.append("l.first_channel = ?")
+        params.append(f.source)
+    if f.channel:
+        clauses.append("c.channel = ?")
+        params.append(f.channel)
+    if f.assigned == UNASSIGNED:
+        clauses.append("l.assigned_to IS NULL")
+    elif f.assigned:
+        clauses.append("l.assigned_to = ?")
+        params.append(f.assigned)
+    if f.created_from:
+        clauses.append("l.created_at >= ?")
+        params.append(f.created_from.isoformat())
+    if f.created_to:  # inclusive: everything before the start of the next day
+        clauses.append("l.created_at < ?")
+        params.append((f.created_to + timedelta(days=1)).isoformat())
+    text = (f.search or "").strip()
+    if text:
+        digits = lead_core.normalise_phone(text)
+        like = f"%{text.lower()}%"
+        search = "lower(COALESCE(l.name, '')) LIKE ? OR lower(COALESCE(l.profile_name, '')) LIKE ?"
+        params.extend([like, like])
+        if len(digits) >= 3:
+            search += " OR l.phone LIKE ?"
+            params.append(f"%{digits}%")
+        clauses.append(f"({search})")
+    return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+
+def _row(row: sqlite3.Row) -> dict[str, Any]:
+    status = row["status"]
+    # A closed lead the customer has written to since: staff should look (it is not reopened).
+    new_message = bool(
+        status in _CLOSED
+        and row["last_inbound_at"]
+        and row["status_changed_at"]
+        and row["last_inbound_at"] > row["status_changed_at"]
+    )
+    return {
+        "id": row["id"],
+        "name": row["name"] or row["profile_name"],
+        "phone": lead_core.mask_phone(row["phone"]),
+        "status": status,
+        "status_label": lead_core.LABELS.get(status, status),
+        "status_changed_at": row["status_changed_at"],
+        "assigned_to": row["assigned_to"],
+        "source": row["first_channel"],
+        "source_detail": row["source_type"],
+        "channel": row["channel"],
+        "conversation_id": row["conversation_id"],
+        "created_at": row["created_at"],
+        "last_at": row["last_at"] or row["created_at"],
+        "last_message": (row["last_body"] or "")[:80],
+        "last_direction": row["last_direction"],
+        "orders": row["orders"],
+        "order_value": row["order_value"],
+        "new_message": new_message,
+    }
+
+
+def list_leads(conn: sqlite3.Connection, f: LeadFilter, limit: int = 100) -> dict[str, Any]:
+    """Matching leads, most recent activity first, with a count per status for the tabs.
+
+    The counts apply every filter except status, so each tab shows what it would contain.
+    """
+    where, params = _where(f, with_status=True)
+    rows = conn.execute(
+        f"{_BASE}{where} ORDER BY COALESCE(m.id, 0) DESC, l.id DESC LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+    count_where, count_params = _where(f, with_status=False)
+    counts = {s: 0 for s in lead_core.STATUSES}
+    # Only fixed SQL and "?" placeholders are joined in; every value is a bound parameter.
+    count_sql = (
+        "SELECT l.status, COUNT(*) AS n FROM lead l LEFT JOIN conversation c ON c.lead_id = l.id"
+    )
+    for row in conn.execute(f"{count_sql}{count_where} GROUP BY l.status", count_params):
+        counts[row["status"]] = row["n"]
+    assignees = [
+        r["assigned_to"]
+        for r in conn.execute(
+            "SELECT DISTINCT assigned_to FROM lead WHERE assigned_to IS NOT NULL "
+            "ORDER BY assigned_to"
+        )
+    ]
+    sources = [r["v"] for r in conn.execute("SELECT DISTINCT first_channel AS v FROM lead")]
+    channels = [r["v"] for r in conn.execute("SELECT DISTINCT channel AS v FROM conversation")]
+    return {
+        "items": [_row(r) for r in rows],
+        "counts": counts,
+        "statuses": [{"id": s, "label": lead_core.LABELS[s]} for s in lead_core.STATUSES],
+        "options": {
+            "assignees": assignees,
+            "sources": sorted(sources),
+            "channels": sorted(channels),
+        },
+    }
+
+
+def lead_detail(conn: sqlite3.Connection, lead_id: int) -> dict[str, Any] | None:
+    row = conn.execute(f"{_BASE} WHERE l.id = ?", (lead_id,)).fetchone()
+    if row is None:
+        return None
+    detail = _row(row)
+    detail["history"] = lead_core.status_history(conn, lead_id)
+    return detail

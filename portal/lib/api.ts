@@ -197,3 +197,44 @@ export type ProfileView = {
 };
 
 export type ProfileHistoryEntry = { version: number; updated_at: string; updated_by: string };
+
+export type LeadStatus =
+  | "new" | "contacted" | "interested" | "waiting" | "confirmed" | "rejected" | "not_reachable" | "opted_out";
+
+export type Lead = {
+  id: number;
+  name: string | null;
+  phone: string;
+  status: LeadStatus;
+  status_label: string;
+  status_changed_at: string | null;
+  assigned_to: string | null;
+  source: string;
+  source_detail: string | null;
+  channel: string | null;
+  conversation_id: number | null;
+  created_at: string;
+  last_at: string;
+  last_message: string;
+  last_direction: "in" | "out" | null;
+  orders: number;
+  order_value: number;
+  new_message: boolean;
+};
+
+export type LeadStatusChange = {
+  from_status: LeadStatus | null;
+  to_status: LeadStatus;
+  changed_by: string;
+  note: string | null;
+  changed_at: string;
+};
+
+export type LeadDetail = Lead & { history: LeadStatusChange[] };
+
+export type LeadList = {
+  items: Lead[];
+  counts: Record<LeadStatus, number>;
+  statuses: { id: LeadStatus; label: string }[];
+  options: { assignees: string[]; sources: string[]; channels: string[] };
+};

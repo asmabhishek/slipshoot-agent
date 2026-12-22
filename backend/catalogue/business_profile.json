@@ -1,8 +1,8 @@
 {
   "business_id": "griha-sajja",
-  "version": 3,
-  "updated_at": "2026-12-22T12:47:23+00:00",
-  "updated_by": "portal",
+  "version": 1,
+  "updated_at": "2026-12-16T00:00:00+00:00",
+  "updated_by": "seed",
   "identity": {
     "name": "Griha Sajja Decor",
     "currency": "INR",

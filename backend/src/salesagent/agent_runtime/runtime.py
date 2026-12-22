@@ -73,6 +73,7 @@ class AgentReply:
     handover_reason: str | None = None
     language: Language = "en"
     consent_change: Literal["opt_out", "opt_in"] | None = None
+    order_confirmed: bool = False
 
 
 @dataclass
@@ -93,6 +94,7 @@ class _Turn:
     parts: list[str] = field(default_factory=list)
     handover: str | None = None
     consent_change: Literal["opt_out", "opt_in"] | None = None
+    order_confirmed: bool = False
 
     def say(self, text: str) -> None:
         self.parts.append(text)
@@ -218,7 +220,12 @@ class AgentRuntime:
             run_id, understanding.intent, step_before, state.step, lang, bool(turn.handover),
         )  # fmt: skip
         return AgentReply(
-            "\n\n".join(turn.parts), state.step, turn.handover, lang, turn.consent_change
+            "\n\n".join(turn.parts),
+            state.step,
+            turn.handover,
+            lang,
+            turn.consent_change,
+            turn.order_confirmed,
         )
 
     def _run(self, t: _Turn) -> None:
@@ -325,6 +332,7 @@ class AgentRuntime:
         if t.step_before == "awaiting_confirmation" and ready:
             order = t.tools.confirm_order()
             s.step, s.focus_product_id = "ordered", None
+            t.order_confirmed = True
             t.say(r.confirmed(order, lead.name or "", lang))
             limit = t.profile.handover.order_total_above
             shipping = self._catalogue.shipping
