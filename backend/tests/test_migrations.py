@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from salesagent import lead_core
 from salesagent.main import MODULES
 from salesagent.persistence import (
     Database,
@@ -38,12 +39,54 @@ def columns(db: Database, table: str) -> list[str]:
 def test_a_new_database_gets_every_module_at_its_latest_version(tmp_path: Path) -> None:
     db = Database(f"sqlite:///{tmp_path / 'new.db'}")
     applied = db.migrate(MODULES)
-    assert len(applied) == len(MODULES) + 2  # each baseline, message.purpose and lead status
+    assert len(applied) == len(MODULES) + 3  # baselines, message.purpose, lead status, customer
     assert "purpose" in columns(db, "message")
     assert "status" in columns(db, "lead")
+    assert "customer_id" in columns(db, "lead")
+    assert columns(db, "lead").count("phone") == 1
     assert db.migrate(MODULES) == []  # running it again changes nothing
     status = {r["module"]: (r["database"], r["code"]) for r in db.migration_status(MODULES)}
     assert status["conversation_flow"] == (2, 2) and status["audit"] == (1, 1)
+
+
+def test_lead_v3_backfills_customers_and_allows_multiple_leads_per_phone(
+    tmp_path: Path,
+) -> None:
+    db = Database(f"sqlite:///{tmp_path / 'lead-v2.db'}")
+    old_schema = ModuleSchema("lead_core", lead_core.SCHEMA, lead_core.MIGRATIONS[:1])
+    db.migrate([old_schema])
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO lead (phone, profile_name, created_at, updated_at, status, first_channel) "
+            "VALUES (?, ?, ?, ?, 'rejected', 'whatsapp')",
+            ("919876543210", "Asha", "2026-12-01", "2026-12-02"),
+        )
+        conn.execute(
+            "INSERT INTO lead_status_change "
+            "(lead_id, from_status, to_status, changed_by, changed_at) "
+            "VALUES (1, 'new', 'rejected', 'portal', '2026-12-02')"
+        )
+
+    db.migrate(MODULES)
+
+    with db.transaction() as conn:
+        existing = conn.execute("SELECT id, customer_id FROM lead WHERE id = 1").fetchone()
+        assert existing["customer_id"] == 1
+        conn.execute(
+            "INSERT INTO lead (phone, customer_id, created_at, updated_at, first_channel) "
+            "VALUES (?, ?, ?, ?, 'whatsapp')",
+            ("919876543210", existing["customer_id"], "2026-12-03", "2026-12-03"),
+        )
+        assert conn.execute(
+            "SELECT COUNT(*) FROM lead WHERE phone = ?", ("919876543210",)
+        ).fetchone()[0] == 2
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute(
+            "SELECT COUNT(*) FROM customer_identity WHERE customer_id = 1"
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM lead_status_change WHERE lead_id = 1"
+        ).fetchone()[0] == 1
 
 
 def test_an_existing_database_is_upgraded_in_place_with_its_data_and_a_backup(

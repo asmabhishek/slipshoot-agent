@@ -85,7 +85,8 @@ export default function LeadsPage() {
       <h1>Leads</h1>
       <p className="muted">
         One list for every lead. The agent sets the status as the chat goes; staff can change it. Phone numbers are
-        masked. Refreshes every 3 seconds. <Link href="/">← Portal home</Link>
+        masked. Refreshes every 3 seconds. <Link href="/">← Portal home</Link> ·{" "}
+        <Link href="/leads/review">Review possible identity matches</Link>
       </p>
       {message && <p className={`notice${message.error ? " error" : ""}`} role="status">{message.text}</p>}
 
@@ -166,10 +167,13 @@ export default function LeadsPage() {
           <h2 id="lead-detail">Lead</h2>
           {detail ? (
             <LeadPanel key={detail.id} lead={detail} statuses={list?.statuses ?? []} assignees={list?.options.assignees ?? []}
+              onSelectLead={(id) => { setSelected(id); setDetail(null); }}
               onStatus={(status, note) => act("Change status", () =>
                 api(`leads/${detail.id}/status`, { method: "PUT", body: { status, note } }))}
               onAssign={(assigned_to) => act(assigned_to ? `Assign to ${assigned_to}` : "Unassign", () =>
-                api(`leads/${detail.id}/assignee`, { method: "PUT", body: { assigned_to } }))} />
+                api(`leads/${detail.id}/assignee`, { method: "PUT", body: { assigned_to } }))}
+              onSplit={(mergeId) => act("Split customer merge", () =>
+                api(`identity-merges/${mergeId}/split`, { method: "PUT" }))} />
           ) : <p className="muted">Choose a lead.</p>}
         </section>
       </div>
@@ -177,12 +181,14 @@ export default function LeadsPage() {
   );
 }
 
-function LeadPanel({ lead, statuses, assignees, onStatus, onAssign }: {
+function LeadPanel({ lead, statuses, assignees, onStatus, onAssign, onSelectLead, onSplit }: {
   lead: LeadDetail;
   statuses: { id: LeadStatus; label: string }[];
   assignees: string[];
   onStatus: (status: LeadStatus, note: string) => void;
   onAssign: (assignee: string | null) => void;
+  onSelectLead: (id: number) => void;
+  onSplit: (mergeId: number) => void;
 }) {
   const [status, setStatus] = useState<LeadStatus>(lead.status);
   const [note, setNote] = useState("");
@@ -198,6 +204,30 @@ function LeadPanel({ lead, statuses, assignees, onStatus, onAssign }: {
       </p>
       {lead.new_message && (
         <p className="notice warn">The customer wrote after this lead was closed. The agent keeps replying, but the status stays as it is until you change it.</p>
+      )}
+
+      <h3>Other leads for this customer</h3>
+      {lead.customer_leads.length === 0 ? <p className="muted">No other leads linked yet.</p> : (
+        <ul>
+          {lead.customer_leads.map((item) => (
+            <li key={item.id}>
+              <button className="link" onClick={() => onSelectLead(item.id)}>
+                {item.name ?? item.phone} · {item.status_label} · {item.channel} · {time(item.created_at)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {lead.customer_merges.length > 0 && (
+        <>
+          <h3>Customer identity merges</h3>
+          {lead.customer_merges.map((merge) => (
+            <p key={merge.id} className="muted">
+              Merge #{merge.id} · {time(merge.merged_at)} · {merge.merged_by}{" "}
+              <button className="secondary" onClick={() => onSplit(merge.id)}>Split merge</button>
+            </p>
+          ))}
+        </>
       )}
 
       <fieldset>

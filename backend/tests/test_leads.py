@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from conftest import ADMIN, PHONE, Harness
+from salesagent import lead_core
 
 OTHER = "919811100002"
 
@@ -64,8 +65,11 @@ def test_staff_can_reject_a_lead_and_the_agent_does_not_reopen_it(harness: Harne
     assert changed.json()["new_message"] is False
 
     harness.say("Do you have lamps?")
-    lead = only_lead(harness)
-    assert (lead["status"], lead["new_message"]) == ("rejected", True)  # staff should look
+    refreshed = leads(harness)["items"]
+    old = next(item for item in refreshed if item["id"] == lead_id)
+    new = next(item for item in refreshed if item["id"] != lead_id)
+    assert old["status"] == "rejected" and old["new_message"] is False
+    assert new["customer_id"] == old["customer_id"] and new["id"] != lead_id
 
     history = harness.client.get(f"/local/leads/{lead_id}").json()["history"]
     assert history[0] == history[0] | {
@@ -81,9 +85,66 @@ def test_staff_can_reject_a_lead_and_the_agent_does_not_reopen_it(harness: Harne
 def test_opting_out_and_back_in_is_reflected_in_the_status(harness: Harness) -> None:
     harness.say("Hi")
     harness.say("STOP")
-    assert only_lead(harness)["status"] == "opted_out"
+    opted_out = only_lead(harness)
+    assert opted_out["status"] == "opted_out"
     harness.say("START")
-    assert only_lead(harness)["status"] == "contacted"
+    active = next(item for item in leads(harness)["items"] if item["status"] != "opted_out")
+    assert active["status"] == "contacted"
+    assert active["customer_id"] == opted_out["customer_id"]
+
+
+def test_exact_matches_between_channels_require_review_and_merges_can_be_split(
+    harness: Harness,
+) -> None:
+    db = harness.client.app.state.container.db
+    with db.transaction() as conn:
+        whatsapp, _ = lead_core.upsert_whatsapp_lead(conn, PHONE, "Asha", None)
+        voice, _ = lead_core.upsert_whatsapp_lead(
+            conn, PHONE, "Asha", None, channel="voice"
+        )
+    assert whatsapp.customer_id != voice.customer_id
+
+    [review] = harness.client.get("/local/identity-reviews").json()
+    assert review["lead_id"] == voice.id
+    assert review["matched_identity"] == "******3210"
+    assert PHONE not in str(review)
+    assert harness.client.get(f"/local/leads/{voice.id}").json()["customer_leads"] == []
+
+    confirmed = harness.client.put(
+        f"/local/identity-reviews/{review['id']}",
+        json={"decision": "confirm"},
+        headers=ADMIN,
+    )
+    assert confirmed.status_code == 200
+    merge_id = confirmed.json()["merge_id"]
+    linked = harness.client.get(f"/local/leads/{voice.id}").json()
+    assert [item["id"] for item in linked["customer_leads"]] == [whatsapp.id]
+    assert [item["id"] for item in linked["customer_merges"]] == [merge_id]
+
+    split = harness.client.put(f"/local/identity-merges/{merge_id}/split", headers=ADMIN)
+    assert split.status_code == 200
+    restored = harness.client.get(f"/local/leads/{voice.id}").json()
+    assert restored["customer_leads"] == []
+    assert restored["customer_merges"] == []
+
+
+def test_exact_match_can_be_kept_separate(harness: Harness) -> None:
+    db = harness.client.app.state.container.db
+    with db.transaction() as conn:
+        lead_core.upsert_whatsapp_lead(conn, PHONE, "Asha", None)
+        incoming, _ = lead_core.upsert_whatsapp_lead(
+            conn, PHONE, "Asha", None, channel="voice"
+        )
+
+    [review] = harness.client.get("/local/identity-reviews").json()
+    response = harness.client.put(
+        f"/local/identity-reviews/{review['id']}",
+        json={"decision": "separate"},
+        headers=ADMIN,
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "separate"
+    assert harness.client.get(f"/local/leads/{incoming.id}").json()["customer_leads"] == []
 
 
 def test_a_sent_reminder_marks_the_lead_waiting_until_the_customer_answers(

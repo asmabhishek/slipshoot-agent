@@ -69,7 +69,7 @@ The two source documents are treated as **one requirement**: the business brief 
 
 | Entity | Meaning and key rules |
 |---|---|
-| **Customer (Contact / Account)** | The person and (optionally) the organisation. **One customer has many leads (enquiries).** The customer holds its identities: phone, email and platform handles (WhatsApp, Instagram, LinkedIn profile URL), plus a preferred channel that staff may set. An exact identity match attaches to the existing customer automatically; name-only or unclear matches go to review (FR-ID-1 to FR-ID-3). Behaviour measures (enquiries, conversions, "price checker" label, multi-platform "hot" flag) are kept per customer (FR-LEAD-5, FR-LEAD-6). **[Decision 2026-12-22]** |
+| **Customer (Contact / Account)** | The person and (optionally) the organisation. **One customer has many leads (enquiries).** The customer holds its identities: phone, email and platform handles (WhatsApp, Instagram, LinkedIn profile URL), plus a preferred channel that staff may set. Exact matches between distinct records, and name-only or unclear matches, are suggested for staff review; they do not merge or share cross-channel context until staff confirms. Repeat messages from the same channel identity continue that channel's existing conversation and active lead, without linking other records (FR-ID-1 to FR-ID-3). **[Decision OQ-B22]** Behaviour measures (enquiries, conversions, "price checker" label, multi-platform "hot" flag) are kept per customer (FR-LEAD-5, FR-LEAD-6). |
 | **Lead (enquiry)** | One enquiry by a customer, with source platform, campaign, contact channel, receipt time, raw payload, external reference, lead status, assigned salesperson and follow-up date. Repeated delivery of the same event is **not** a new lead. A new message continues the customer's last lead while it is open; if the last lead is Confirmed or Rejected, a new lead is created under the same customer and the closed lead stays closed (FR-ID-5). **[Decision 2026-12-22]** |
 | **Opportunity** | A potential sale for one contact/account and offering. A second enquiry from an existing customer is not automatically a duplicate opportunity. |
 | **Conversation / Message / Call** | Channel-level interaction history with direction, language, timestamps, delivery status, and summary. Conversation channel is separate from acquisition source. |
@@ -129,11 +129,11 @@ Sales staff work with one **lead status** per lead. It is a working view over th
 
 | ID | Requirement | Phase |
 |---|---|---|
-| FR-ID-1 | The system MUST match leads to existing customers by normalised phone number, email and platform handle (WhatsApp, Instagram, LinkedIn profile URL) using documented rules. An **exact** match on any of these MUST attach the lead to the existing customer automatically. **[Decision 2026-12-22]** (A shared phone number can join two people; this is an accepted risk, section 13.) | P0 |
-| FR-ID-2 | Name-only, partial or otherwise unclear matches MUST go to a review queue rather than merge automatically. Until a reviewer confirms the match, the records stay separate and share no conversation context (FR-AGT-8). **[Decision 2026-12-22]** | P0 |
-| FR-ID-3 | Every merge, automatic or reviewed, MUST be audited, preserve full history and be reversible (a split restores the original customers, leads and identities). **[Decision 2026-12-22]** (moved from P1 because exact matches now merge automatically) | P0 |
+| FR-ID-1 | The system MUST identify candidate matches between distinct records by normalised phone number, email and platform handle (WhatsApp, Instagram, LinkedIn profile URL) using documented rules. Exact matches MUST be suggested for staff review and MUST NOT attach automatically. A lead attaches to an existing customer only after staff confirms the match. Repeat inbound messages from the same channel identity MUST continue its existing conversation and active lead; this does not link it to other records. **[Decision OQ-B22]** | P0 |
+| FR-ID-2 | Name-only, partial or otherwise unclear matches MUST go to a review queue rather than merge automatically. Until a reviewer confirms the match, the records stay separate and share no conversation context (FR-AGT-8). **[Decision OQ-B22]** | P0 |
+| FR-ID-3 | Every staff-confirmed merge MUST be audited, preserve full history and be reversible (a split restores the original customers, leads and identities). **[Decision OQ-B22]** | P0 |
 | FR-ID-4 | A customer MUST be able to hold many leads and many identities. Staff MUST see the customer's timeline across all leads and channels, including staff-entered notes and pasted chats (FR-LEAD-7). **[Decision 2026-12-22]** | P0 |
-| FR-ID-5 | A new message from a known customer MUST continue the customer's last lead if it is open. If the last lead is Confirmed or Rejected, the system MUST create a new lead under the same customer; the closed lead stays closed and is never reopened automatically. **[Decision 2026-12-22]** | P0 |
+| FR-ID-5 | A new message from a known customer MUST continue the customer's last lead if it is open. If the last lead is Confirmed or Rejected, the system MUST create a new lead under the same customer; the closed lead stays closed and is never reopened automatically. Same-channel messages from an existing channel identity continue that channel's conversation and active lead. **[Decision OQ-B22]** | P0 |
 
 ### 5.3 Consent, contact policy and suppression
 
@@ -175,7 +175,7 @@ Sales staff work with one **lead status** per lead. It is a working view over th
 | FR-AGT-5 | Tone MUST be natural and professional, concise for messaging, and adapt to individual versus business buyers. | P0 |
 | FR-AGT-6 | Repeated misunderstanding, a sensitive complaint or abusive content MUST trigger escalation. | P0 |
 | FR-AGT-7 | The agent MUST NOT claim a booking, handover or follow-up that the system has not confirmed. | P0 |
-| FR-AGT-8 | The agent MUST use the customer's conversation history from all channels as context and MAY say so (e.g., "I see your query came from Instagram; as you prefer WhatsApp, we can continue here."). This applies **only to confirmed (exactly matched or reviewed) identities**, never to matches still in the review queue (privacy). **[Decision 2026-12-22]** | P0 |
+| FR-AGT-8 | The agent MUST use the customer's same-channel conversation history for continuity. It MUST use cross-channel history as context and MAY mention it (e.g., "I see your query came from Instagram; as you prefer WhatsApp, we can continue here.") only after staff confirms the identity link; never for matches still in the review queue (privacy). **[Decision OQ-B22]** | P0 |
 
 ### 5.6 Knowledge and objection handling
 
@@ -516,14 +516,13 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | Misleading revenue attribution | Define rules; match orders to lead IDs; show unmatched. |
 | Vendor lock-in or data inaccessibility | Adapter interfaces; contractual export/ownership; exit test. |
 | Over-engineering for assumed scale | Modular monolith; scale-on-evidence triggers (section 9.5). |
-| **Accepted risk — exact phone match merges automatically (FR-ID-1).** A shared number (family, shop) can join two different people, replacing the earlier "shared number is not proof" rule. Owner: product owner (accepted 2026-12-22). | Every merge audited and reversible (FR-ID-3); staff can split; cross-channel context only for confirmed identities (FR-AGT-8). |
 | LinkedIn account restriction if chats are automated | No LinkedIn automation (FR-CH-10); browser extension only after a terms review (OQ-B19). |
 | Hot-lead notifications flood sales | Notification cap (FR-LEAD-6, OQ-B21). |
-| Another person's history shown through a wrong match | Name-only matches stay in review and share no context (FR-ID-2, FR-AGT-8). |
+| Another person's history shown through a wrong match | All candidate matches, including exact identifiers, require staff review; pending matches remain separate and share no context (FR-ID-1, FR-ID-2, FR-AGT-8). |
 
 ## 14. Open decisions (with recommended defaults)
 
-> **Tracked in [Open_Questions.md](./Open_Questions.md)** (items below are OQ-B01 to OQ-B16; OQ-B17 to OQ-B21 were added later; foundation, architecture and security questions are OQ-A01 to OQ-A18). **When a question is resolved, this document MUST be updated** in the sections listed against that question, and the [Foundation stories](./Foundation_Stories.md) updated to match. The `requirements-steward` agent and `resolve-open-questions` skill (in `.github/`) automate this.
+> **Tracked in [Open_Questions.md](./Open_Questions.md)** (items below are OQ-B01 to OQ-B16; OQ-B17 to OQ-B22 were added later; foundation, architecture and security questions are OQ-A01 to OQ-A18). **When a question is resolved, this document MUST be updated** in the sections listed against that question, and the [Foundation stories](./Foundation_Stories.md) updated to match. The `requirements-steward` agent and `resolve-open-questions` skill (in `.github/`) automate this.
 
 | # | Decision | Recommended default |
 |---|---|---|
@@ -543,6 +542,7 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | 14 | Hosting region and data residency | Cloud ✅ **resolved — [OQ-A01](./Open_Questions.md): Azure**. Region and residency are deferred until local development succeeds ([OQ-A17](./Open_Questions.md)). |
 | 15 | Recording/transcription policy and retention | No recording until approved. |
 | 16 | Language scope beyond Hindi/English | ✅ **Resolved — [OQ-B16](./Open_Questions.md):** Hindi and English only for now; other languages (e.g., Arabic) later. The reviewer is still to be named ([OQ-B17](./Open_Questions.md)). |
+| 17 | Customer identity matching | ✅ **Resolved — [OQ-B22](./Open_Questions.md):** exact matches between distinct records require staff review; repeat messages from the same channel identity continue that conversation and active lead. No cross-channel context before confirmation. |
 
 ## 15. Traceability to sources
 
@@ -587,3 +587,4 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | 2026-12-11 | Added links to foundation stories and open questions; added update rule to section 14. | — | 14, 17, 18 |
 | 2026-12-14 | Local-development focus; Azure and Azure AI Foundry chosen; WhatsApp first channel with local simulator (new FR-CH-9); Hindi/English only; deferred foundation questions use provisional defaults. | OQ-A01, A06, A08, B03, B16 (A09 interim) | Header, 5.4, 5.5, 8.1, 8.5 (new), 9.1, 9.4, 13, 14, 18 |
 | 2026-12-22 | Lead management agreed with the product owner: customer → many leads; lead status mapped to the lifecycle (new 4.2); exact-match auto-merge, name-only to review, reversible merges (FR-ID-1–3 revised, FR-ID-3 now P0; new FR-ID-4, 5); consent and channel switch (new FR-CON-6, 7); LinkedIn staff-handled, channel selection and preferred-channel override (new FR-CH-10–12); cross-channel context for confirmed identities (new FR-AGT-8); new section 5.15 (FR-LEAD-1–9: list and filters, statuses, history, rejection summary and sentiment, price checker, multi-platform hot flag, manual leads, assignment, reminders); source order; accepted risk for shared phone numbers; new acceptance A14–A17. Raised OQ-B18 to B21. | — (new OQ-B18–B21 raised) | 1, 3, 4, 4.2 (new), 5.1–5.5, 5.9, 5.15 (new), 8.1, 9.1, 9.2, 11, 12, 13, 14, 15, 18 |
+| 2026-12-22 | Resolved customer identity matching: exact identifiers between distinct records are candidates for staff review, not automatic merges; same-channel messages continue their existing conversation and active lead, while pending candidates share no cross-channel context. | OQ-B22 | 4, 5.2, 5.5, 13, 14, 18 |

@@ -61,6 +61,100 @@ CREATE TABLE IF NOT EXISTS lead_status_change (
 CREATE INDEX IF NOT EXISTS lead_status_change_lead_idx ON lead_status_change (lead_id, id);
 """,
     ),
+    Migration(
+        3,
+        "customer records, channel identities and multiple leads per customer",
+        """
+CREATE TABLE customer (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    merged_into INTEGER REFERENCES customer (id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+INSERT INTO customer (id, created_at, updated_at)
+    SELECT id, created_at, updated_at FROM lead;
+CREATE TABLE customer_identity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL REFERENCES customer (id),
+    identity_type TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    normalized_value TEXT NOT NULL,
+    display_value TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (identity_type, channel, normalized_value)
+);
+CREATE TABLE lead_v3 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    profile_name TEXT,
+    name TEXT,
+    address TEXT,
+    pincode TEXT,
+    source_type TEXT,
+    source_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new',
+    status_changed_at TEXT,
+    assigned_to TEXT,
+    first_channel TEXT NOT NULL DEFAULT 'whatsapp',
+    customer_id INTEGER NOT NULL REFERENCES customer (id)
+);
+INSERT INTO lead_v3 (
+    id, phone, profile_name, name, address, pincode, source_type, source_id,
+    created_at, updated_at, status, status_changed_at, assigned_to, first_channel, customer_id
+)
+SELECT
+    id, phone, profile_name, name, address, pincode, source_type, source_id,
+    created_at, updated_at, status, status_changed_at, assigned_to, first_channel, id
+FROM lead;
+DROP TABLE lead;
+ALTER TABLE lead_v3 RENAME TO lead;
+CREATE INDEX lead_status_idx ON lead (status);
+CREATE INDEX lead_customer_idx ON lead (customer_id, id);
+CREATE INDEX lead_phone_idx ON lead (phone);
+INSERT INTO customer_identity (
+    customer_id, identity_type, channel, normalized_value, display_value, created_at
+)
+SELECT id, 'phone', first_channel, phone, phone, created_at FROM lead;
+CREATE TABLE identity_match_review (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lead_id INTEGER NOT NULL REFERENCES lead (id),
+    candidate_customer_id INTEGER NOT NULL REFERENCES customer (id),
+    identity_type TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    normalized_value TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by TEXT,
+    UNIQUE (lead_id, candidate_customer_id)
+);
+CREATE INDEX identity_match_review_status_idx
+    ON identity_match_review (status, created_at);
+CREATE TABLE customer_merge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_customer_id INTEGER NOT NULL REFERENCES customer (id),
+    target_customer_id INTEGER NOT NULL REFERENCES customer (id),
+    review_id INTEGER NOT NULL REFERENCES identity_match_review (id),
+    merged_by TEXT NOT NULL,
+    merged_at TEXT NOT NULL,
+    split_by TEXT,
+    split_at TEXT
+);
+CREATE INDEX customer_merge_source_idx ON customer_merge (source_customer_id, split_at);
+INSERT INTO identity_match_review (
+    lead_id, candidate_customer_id, identity_type, channel, normalized_value, created_at
+)
+SELECT l.id, ci.customer_id, 'phone', l.first_channel, l.phone, l.created_at
+FROM lead l
+JOIN customer_identity ci
+    ON ci.identity_type = 'phone'
+    AND ci.normalized_value = l.phone
+    AND ci.channel != l.first_channel
+WHERE ci.customer_id != l.customer_id;
+""",
+    ),
 )
 
 AgentEvent = Literal["replied", "showed_interest", "order_confirmed", "opted_out", "opted_in",

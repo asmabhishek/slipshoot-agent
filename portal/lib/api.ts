@@ -203,6 +203,7 @@ export type LeadStatus =
 
 export type Lead = {
   id: number;
+  customer_id: number;
   name: string | null;
   phone: string;
   status: LeadStatus;
@@ -230,7 +231,40 @@ export type LeadStatusChange = {
   changed_at: string;
 };
 
-export type LeadDetail = Lead & { history: LeadStatusChange[] };
+export type CustomerLead = {
+  id: number;
+  name: string | null;
+  phone: string;
+  status: LeadStatus;
+  status_label: string;
+  channel: string;
+  created_at: string;
+};
+
+export type CustomerMerge = {
+  id: number;
+  source_customer_id: number;
+  target_customer_id: number;
+  merged_by: string;
+  merged_at: string;
+};
+
+export type LeadDetail = Lead & {
+  history: LeadStatusChange[];
+  customer_leads: CustomerLead[];
+  customer_merges: CustomerMerge[];
+};
+
+export type IdentityReview = {
+  id: number;
+  lead_id: number;
+  identity_type: string;
+  channel: string;
+  matched_identity: string;
+  created_at: string;
+  incoming: { customer_id: number; name: string | null; phone: string; channel: string };
+  candidate: { customer_id: number; name: string | null; phone: string | null; channel: string | null };
+};
 
 export type LeadList = {
   items: Lead[];

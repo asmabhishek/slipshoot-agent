@@ -238,6 +238,7 @@ def test_stop_ends_reminders_and_start_brings_them_back(followups: Harness) -> N
     assert [e for e in entries(h) if e["status"] == "pending"] == []  # nothing new is planned
 
     assert "reminders from us again" in h.say("START")
+    open_cart(h)  # a fresh lead after opt-in must earn its own follow-up
     h.clock.advance(minutes=121)
     h.worker.drain()
     assert len(reminders(h)) == 1

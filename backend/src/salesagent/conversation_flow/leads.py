@@ -29,7 +29,8 @@ class LeadFilter:
 
 
 _BASE = """
-SELECT l.id, l.phone, l.name, l.profile_name, l.status, l.status_changed_at, l.assigned_to,
+SELECT l.id, l.phone, l.name, l.profile_name, l.customer_id, l.status,
+       l.status_changed_at, l.assigned_to,
        l.first_channel, l.source_type, l.created_at, c.id AS conversation_id, c.channel,
        m.body AS last_body, m.direction AS last_direction, m.created_at AS last_at,
        (SELECT MAX(created_at) FROM message WHERE conversation_id = c.id AND direction = 'in')
@@ -90,6 +91,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     )
     return {
         "id": row["id"],
+        "customer_id": row["customer_id"],
         "name": row["name"] or row["profile_name"],
         "phone": lead_core.mask_phone(row["phone"]),
         "status": status,
@@ -155,4 +157,36 @@ def lead_detail(conn: sqlite3.Connection, lead_id: int) -> dict[str, Any] | None
         return None
     detail = _row(row)
     detail["history"] = lead_core.status_history(conn, lead_id)
+    customer_root_id = lead_core.customer_root_id(conn, int(row["customer_id"]))
+    customer_leads = conn.execute(
+        """
+        WITH RECURSIVE customer_group(id) AS (
+            SELECT ?
+            UNION ALL
+            SELECT c.id FROM customer c JOIN customer_group g ON c.merged_into = g.id
+        )
+        SELECT l.id, COALESCE(l.name, l.profile_name) AS name, l.phone, l.status,
+               l.first_channel, l.created_at
+        FROM lead l
+        WHERE l.customer_id IN (SELECT id FROM customer_group) AND l.id != ?
+        ORDER BY l.created_at DESC, l.id DESC
+        LIMIT 20
+        """,
+        (customer_root_id, lead_id),
+    ).fetchall()
+    detail["customer_leads"] = [
+        {
+            "id": lead["id"],
+            "name": lead["name"],
+            "phone": lead_core.mask_phone(lead["phone"]),
+            "status": lead["status"],
+            "status_label": lead_core.LABELS[lead["status"]],
+            "channel": lead["first_channel"],
+            "created_at": lead["created_at"],
+        }
+        for lead in customer_leads
+    ]
+    detail["customer_merges"] = lead_core.list_customer_merges(
+        conn, customer_root_id
+    )
     return detail

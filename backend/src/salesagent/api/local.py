@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 import re
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -104,6 +104,41 @@ def lead(lead_id: int, request: Request) -> dict[str, Any]:
     if detail is None:
         raise HTTPException(status_code=404, detail="No such lead")
     return detail
+
+
+@router.get("/identity-reviews")
+def identity_reviews(request: Request) -> list[dict[str, Any]]:
+    with _container(request).db.transaction() as conn:
+        return lead_core.list_identity_reviews(conn)
+
+
+class IdentityReviewDecision(BaseModel):
+    decision: Literal["confirm", "separate"]
+
+
+@router.put("/identity-reviews/{review_id}")
+def decide_identity_review(
+    review_id: int, body: IdentityReviewDecision, request: Request
+) -> dict[str, Any]:
+    try:
+        with _container(request).db.transaction() as conn:
+            return lead_core.decide_identity_review(conn, review_id, body.decision, ACTOR)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="No such identity review") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.put("/identity-merges/{merge_id}/split")
+def split_identity_merge(merge_id: int, request: Request) -> dict[str, str]:
+    try:
+        with _container(request).db.transaction() as conn:
+            lead_core.split_customer_merge(conn, merge_id, ACTOR)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="No active customer merge") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "split"}
 
 
 class LeadStatusChange(BaseModel):
