@@ -94,8 +94,19 @@ export type Snapshot = {
   followups: Followups;
 };
 
+/** Raised for a failed backend call; `errors` lists every validation problem when there are several. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly errors: string[];
+  constructor(message: string, status: number, errors: string[] = []) {
+    super(message);
+    this.status = status;
+    this.errors = errors;
+  }
+}
+
 /** Calls the backend through the portal's own origin. State changes carry the admin header. */
-export async function api<T>(path: string, init: { method?: "POST"; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: "POST" | "PUT"; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? "GET";
   const response = await fetch(`/api/backend/${path}`, {
     method,
@@ -108,8 +119,10 @@ export async function api<T>(path: string, init: { method?: "POST"; body?: unkno
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
-    const detail = typeof problem?.detail === "string" ? problem.detail : JSON.stringify(problem?.detail);
-    throw new Error(detail ?? `HTTP ${response.status}`);
+    const errors: string[] = Array.isArray(problem?.detail?.errors) ? problem.detail.errors : [];
+    const detail = typeof problem?.detail === "string" ? problem.detail
+      : errors.length > 0 ? `${errors.length} problem(s) to fix` : JSON.stringify(problem?.detail);
+    throw new ApiError(detail ?? `HTTP ${response.status}`, response.status, errors);
   }
   return (await response.json()) as T;
 }
@@ -127,3 +140,60 @@ export async function loadSnapshot(includeCancelledFollowups = false): Promise<S
   ]);
   return { conversations, orders, queue, dead, quarantine, switches, audit, followups };
 }
+
+export type Lang = "en" | "hi" | "hinglish";
+export type PerLanguage = Partial<Record<Lang, string>>;
+export type DayHours = { open: string; close: string } | null;
+export type ChannelOverride = { assistant_name: string; tone: string; greeting: PerLanguage };
+
+/** The business profile file, as stored. Shared by every channel. */
+export type BusinessProfile = {
+  business_id: string;
+  version: number;
+  updated_at: string;
+  updated_by: string;
+  identity: {
+    name: string;
+    currency: string;
+    assistant_name: string;
+    about: PerLanguage;
+    offering: PerLanguage;
+    examples: PerLanguage;
+  };
+  style: {
+    tone: string;
+    formality: "friendly" | "neutral" | "formal";
+    emoji: "none" | "light";
+    avoid_words: string[];
+    same_for_all_channels: boolean;
+  };
+  languages: { enabled: Lang[]; default: Lang };
+  greeting: { same_for_all_channels: boolean; text: PerLanguage };
+  channels: Record<string, ChannelOverride>;
+  hours: {
+    enabled: boolean;
+    timezone: string;
+    weekly: Record<string, DayHours>;
+    closed_message: PerLanguage;
+  };
+  handover: { contact_phone: string; contact_email: string; order_total_above: number; message: PerLanguage };
+  policies: Record<"delivery" | "returns" | "payment", PerLanguage>;
+};
+
+export type VoiceAgentStatus = {
+  state: "not_configured" | "idle" | "warming" | "ready" | "failed";
+  agent_name: string;
+  agent_version: string | null;
+  profile_version: number | null;
+  error: string | null;
+  updated_at: string | null;
+};
+
+export type ProfileView = {
+  profile: BusinessProfile;
+  warnings: string[];
+  voice_agent: VoiceAgentStatus;
+  channels: string[];
+};
+
+export type ProfileHistoryEntry = { version: number; updated_at: string; updated_by: string };

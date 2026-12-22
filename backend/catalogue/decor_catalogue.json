@@ -1,24 +1,6 @@
 {
   "version": "2026-12-16-sample",
-  "business": { "name": "Griha Sajja Decor", "currency": "INR" },
   "shipping": { "free_above": 1499, "fee": 99 },
-  "policies": {
-    "delivery": {
-      "en": "We deliver across India in 4-7 working days. Delivery is free on orders above ₹1,499; otherwise it is ₹99.",
-      "hi": "हम पूरे भारत में 4-7 कार्य दिवसों में डिलीवरी करते हैं। ₹1,499 से ऊपर के ऑर्डर पर डिलीवरी मुफ़्त है, अन्यथा ₹99।",
-      "hinglish": "Hum poore India mein 4-7 working days mein delivery karte hain. ₹1,499 se upar ke order par delivery free hai, warna ₹99."
-    },
-    "returns": {
-      "en": "Unused items can be returned within 7 days of delivery. Damaged items are replaced free of charge.",
-      "hi": "इस्तेमाल न किए गए सामान को डिलीवरी के 7 दिनों के भीतर वापस किया जा सकता है। क्षतिग्रस्त सामान मुफ़्त बदला जाता है।",
-      "hinglish": "Use na kiye hue items delivery ke 7 din ke andar return ho sakte hain. Damaged items free mein replace hote hain."
-    },
-    "payment": {
-      "en": "You can pay on delivery (cash or UPI to the courier). No advance payment is needed.",
-      "hi": "आप डिलीवरी पर भुगतान कर सकते हैं (कूरियर को कैश या UPI)। कोई एडवांस भुगतान नहीं चाहिए।",
-      "hinglish": "Aap delivery par payment kar sakte hain (courier ko cash ya UPI). Advance payment ki zaroorat nahi hai."
-    }
-  },
   "products": [
     {
       "id": "DEC-CUSH-01",

@@ -31,3 +31,24 @@ input { border: 1px solid #819c8d; border-radius: .35rem; padding: .4rem; font: 
 .bubble small { display: block; color: #54656f; font-size: .72rem; margin-top: .2rem; }
 tr.selected td { background: #f0f8f2; }
 @media (max-width: 52rem) { .grid { grid-template-columns: 1fr; } }
+a { color: #186042; }
+code { background: #eef4f0; padding: 0 .25rem; border-radius: .2rem; }
+button.secondary { background: white; color: #186042; border: 1px solid #186042; }
+select, textarea { border: 1px solid #819c8d; border-radius: .35rem; padding: .4rem; font: inherit; min-width: 0; background: white; }
+textarea { resize: vertical; }
+.field { display: flex; flex-direction: column; gap: .2rem; margin-bottom: .65rem; font-size: .88rem; font-weight: 600; flex: 1; }
+.field small { font-weight: 400; }
+.check { display: inline-flex; gap: .35rem; align-items: center; font-size: .88rem; margin: 0 .75rem .5rem 0; }
+fieldset { border: 1px solid #e3ece6; border-radius: .5rem; margin: .5rem 0; padding: .5rem .75rem; }
+legend { font-weight: 600; font-size: .85rem; color: #4a6b5c; }
+.grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 0; }
+.notice ul { margin: .25rem 0 0; padding-left: 1.1rem; }
+.notice.warn { border-color: #b98a00; background: #fff8e1; }
+.notice.voice { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
+.savebar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: space-between; align-items: center; background: #f0f5f1; padding: .5rem 0; border-bottom: 1px solid #c8dacf; }
+.tabs { display: inline-flex; border: 1px solid #186042; border-radius: .35rem; overflow: hidden; }
+.tabs button { border-radius: 0; background: white; color: #186042; }
+.tabs button.active { background: #186042; color: white; }
+.spinner { width: 1.1rem; height: 1.1rem; flex: none; border: .18rem solid #e8d48a; border-top-color: #7a5600; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 52rem) { .grid.three { grid-template-columns: 1fr; } }

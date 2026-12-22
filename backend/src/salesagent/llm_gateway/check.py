@@ -6,6 +6,7 @@ never prints the key or a token. Voice is checked only when its deployments are 
 
 from __future__ import annotations
 
+import json
 from urllib.parse import urlparse
 
 from salesagent.config import get_settings
@@ -25,8 +26,11 @@ def main() -> int:
         f"auth: {settings.azure_openai_auth}"
     )
     try:
-        gateways = build_gateways(settings)
-    except RuntimeError as exc:
+        # Read the file directly: the gateway layer must not depend on the knowledge layer.
+        profile = json.loads(settings.business_profile_path.read_text(encoding="utf-8"))
+        offering = str(profile["identity"]["offering"][profile["languages"]["default"]])
+        gateways = build_gateways(settings, offering)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         print(f"FAILED: {exc}")
         return 2
     try:
@@ -46,7 +50,7 @@ def main() -> int:
             print("VOICE skipped: set the speech (and transcribe) deployment names to test it.")
     except LlmError as exc:
         print(f"FAILED: {exc}")
-        if settings.azure_openai_auth == "entra" and isinstance(exc, LlmUnavailable):
+        if settings.azure_openai_auth in ("entra", "azure_cli") and isinstance(exc, LlmUnavailable):
             print("Run scripts\\azure-status.ps1 to check you are signed in with `az login`.")
         return 1
     finally:

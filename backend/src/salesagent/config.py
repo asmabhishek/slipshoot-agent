@@ -30,6 +30,19 @@ class Settings(BaseSettings):
     catalogue_path: Path = (
         Path(__file__).resolve().parents[2] / "catalogue" / "decor_catalogue.json"
     )
+    # Who the agent speaks for and how; edited from the portal's Business profile page.
+    business_profile_path: Path = (
+        Path(__file__).resolve().parents[2] / "catalogue" / "business_profile.json"
+    )
+
+    # The Foundry project that hosts the voice agent. Blank turns voice-agent publishing off.
+    foundry_project_endpoint: str = ""
+    # Saving the profile publishes a new version of this voice agent. Only agents this app
+    # created are ever updated (see voice_agent.py).
+    voice_agent_name: str = Field(default="griha-sajja-voice", pattern=r"^[a-z0-9][a-z0-9-]{2,62}$")
+    voice_agent_model: str = "gpt-realtime-2.1"
+    voice_agent_voice: str = "en-US-Emma:DragonHDOmniLatestNeural"
+    voice_agent_auth: Literal["entra", "azure_cli"] = "entra"
 
     simulator_enabled: bool = False
     simulator_webhook_secret: SecretStr | None = None
@@ -66,7 +79,8 @@ class Settings(BaseSettings):
     azure_openai_endpoint: str = ""
     # "entra" signs in with the environment's Azure identity (managed identity in Azure, your
     # `az login` locally), so no key has to be stored anywhere.
-    azure_openai_auth: Literal["api_key", "entra"] = "api_key"
+    # "azure_cli" selects only the signed-in CLI user when multiple identities are available.
+    azure_openai_auth: Literal["api_key", "entra", "azure_cli"] = "api_key"
     azure_openai_api_key: SecretStr | None = None
     azure_openai_chat_deployment: str = ""
     azure_openai_transcribe_deployment: str = ""
@@ -121,6 +135,22 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SALESAGENT_AZURE_OPENAI_ENDPOINT must be an https URL such as "
                 "https://<resource>.openai.azure.com/"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_foundry_project(self) -> Settings:
+        if not self.foundry_project_endpoint:
+            return self
+        endpoint = urlparse(self.foundry_project_endpoint)
+        if (
+            endpoint.scheme != "https"
+            or not (endpoint.hostname or "").endswith(".services.ai.azure.com")
+            or not endpoint.path.startswith("/api/projects/")
+        ):
+            raise ValueError(
+                "SALESAGENT_FOUNDRY_PROJECT_ENDPOINT must look like "
+                "https://<resource>.services.ai.azure.com/api/projects/<project>"
             )
         return self
 

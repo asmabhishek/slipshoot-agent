@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
 
 from salesagent import lead_core, orders
 from salesagent.agent_runtime.replies import Replies
@@ -27,7 +29,7 @@ from salesagent.agent_runtime.state import (
     start_run,
 )
 from salesagent.agent_runtime.tools import ToolBox
-from salesagent.knowledge import Catalogue, Product
+from salesagent.knowledge import BusinessProfile, Catalogue, Product
 from salesagent.llm_gateway import Field, Language, LlmGateway, Understanding, UnderstandRequest
 
 __all__ = [
@@ -84,6 +86,9 @@ class _Turn:
     conn: sqlite3.Connection
     step_before: Step
     pending_in: dict[str, Any] | None
+    replies: Replies
+    profile: BusinessProfile
+    is_open: bool = True
     introduce: bool = False
     parts: list[str] = field(default_factory=list)
     handover: str | None = None
@@ -94,10 +99,22 @@ class _Turn:
 
 
 class AgentRuntime:
-    def __init__(self, llm: LlmGateway, catalogue: Catalogue) -> None:
+    def __init__(
+        self,
+        llm: LlmGateway,
+        catalogue: Catalogue,
+        profile: Callable[[], BusinessProfile],
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        """``profile`` returns the current business profile, so edits apply from the next turn."""
         self._llm = llm
         self._catalogue = catalogue
-        self._replies = Replies(catalogue)
+        self._profile = profile
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    def _replies_for(self, channel: str) -> tuple[BusinessProfile, Replies]:
+        profile = self._profile().for_channel(channel)
+        return profile, Replies(self._catalogue, profile, channel)
 
     def request_for(
         self, conn: sqlite3.Connection, conversation_id: int, text: str
@@ -124,8 +141,9 @@ class AgentRuntime:
         if cart is None or not cart.lines or state.step not in CART_STEPS:
             return None
         lead = lead_core.get_lead(conn, lead_id)
-        lang = state.language or "en"
-        text = self._replies.followup(
+        profile, replies = self._replies_for("whatsapp")
+        lang = cast(Language, profile.language(state.language))
+        text = replies.followup(
             cart, lead.name, bool(lead.address), bool(lead.pincode), state.step, stage, lang
         )
         return FollowupContent(
@@ -133,7 +151,7 @@ class AgentRuntime:
             template="cart_reminder",
             # Hinglish customers get the English template: there is no Latin-script Hindi code.
             template_language="hi" if lang == "hi" else "en",
-            params=self._replies.followup_params(cart, lead.name, lang),
+            params=replies.followup_params(cart, lead.name, lang),
         )
 
     def handle(
@@ -145,6 +163,7 @@ class AgentRuntime:
         text: str | None,
         understanding: Understanding | None = None,
         introduced: bool | None = None,
+        channel: str = "whatsapp",
     ) -> AgentReply:
         """Runs one customer turn. ``text`` is None for non-text messages.
 
@@ -153,8 +172,8 @@ class AgentRuntime:
         """
         state = load_state(conn, conversation_id)
         step_before = state.step
-        replies = self._replies
-        lang: Language = state.language or "en"
+        profile, replies = self._replies_for(channel)
+        lang = cast(Language, profile.language(state.language))
         introduce = state.is_new if introduced is None else not introduced
         if text is None:
             run_id = start_run(conn, conversation_id, "unsupported", step_before)
@@ -169,7 +188,8 @@ class AgentRuntime:
         understanding = understanding or self._llm.understand(
             UnderstandRequest(text, _EXPECTING.get(state.step), state.language)
         )
-        lang = lang if understanding.intent == "provide_details" else understanding.language or lang
+        if understanding.intent != "provide_details":
+            lang = cast(Language, profile.language(understanding.language or lang))
         state.language = lang
         run_id = start_run(conn, conversation_id, understanding.intent, step_before)
         turn = _Turn(
@@ -182,6 +202,9 @@ class AgentRuntime:
             conn=conn,
             step_before=step_before,
             pending_in=state.pending,
+            replies=replies,
+            profile=profile,
+            is_open=profile.hours.is_open(self._clock()),
             introduce=introduce,
         )
         state.pending = None
@@ -199,13 +222,17 @@ class AgentRuntime:
         )
 
     def _run(self, t: _Turn) -> None:
-        u, s, r, lang = t.understanding, t.state, self._replies, t.lang
+        u, s, r, lang = t.understanding, t.state, t.replies, t.lang
         intent = u.intent
         if t.introduce:
             t.say(r.intro(lang))
+            if not t.is_open:
+                t.say(r.closed(lang))
 
         if intent == "human":
             t.say(r.human(lang))
+            if not t.is_open and not t.introduce:
+                t.say(r.closed(lang))
             t.handover = "Customer asked to speak to a person"
             s.step = "handover"
         elif intent == "opt_out":
@@ -267,7 +294,7 @@ class AgentRuntime:
 
     def _advance(self, t: _Turn, summary: bool, summary_shown: bool = False) -> None:
         """Moves to the next missing piece of the order and asks for it."""
-        r, lang, s = self._replies, t.lang, t.state
+        r, lang, s = t.replies, t.lang, t.state
         cart = t.tools.cart()
         if cart is None or not cart.lines:
             s.step = "browsing"
@@ -291,7 +318,7 @@ class AgentRuntime:
             t.say(r.ask_confirm(lang))
 
     def _confirm(self, t: _Turn) -> None:
-        r, lang, s = self._replies, t.lang, t.state
+        r, lang, s = t.replies, t.lang, t.state
         cart = t.tools.cart()
         lead = lead_core.get_lead(t.conn, t.lead_id)
         ready = cart is not None and bool(cart.lines) and lead.details_complete
@@ -299,6 +326,12 @@ class AgentRuntime:
             order = t.tools.confirm_order()
             s.step, s.focus_product_id = "ordered", None
             t.say(r.confirmed(order, lead.name or "", lang))
+            limit = t.profile.handover.order_total_above
+            shipping = self._catalogue.shipping
+            total = orders.totals(order.lines, shipping.free_above, shipping.fee).total
+            if limit and total > limit:
+                t.say(r.high_value(lang))
+                t.handover = f"High-value order {order.id} (total {total}) above {limit}"
         elif cart is not None and cart.lines:
             self._advance(t, summary=True)
         else:
@@ -307,7 +340,7 @@ class AgentRuntime:
 
     def _shopping(self, t: _Turn) -> bool:
         """Product questions, catalogue browsing and adding to the cart. False if not applicable."""
-        u, s, r, lang = t.understanding, t.state, self._replies, t.lang
+        u, s, r, lang = t.understanding, t.state, t.replies, t.lang
         pending = t.pending_in
         options: list[str] = pending["options"] if pending else []
         mode: str | None = pending["mode"] if pending else None

@@ -4,5 +4,22 @@ Locally the approved catalogue is a versioned JSON file; every answer cites a pr
 """
 
 from salesagent.knowledge.catalogue import Catalogue, Product, Shipping, Variant
+from salesagent.knowledge.profile import (
+    BusinessProfile,
+    ProfileConflict,
+    ProfileError,
+    ProfileStore,
+    profile_warnings,
+)
 
-__all__ = ["Catalogue", "Product", "Shipping", "Variant"]
+__all__ = [
+    "BusinessProfile",
+    "Catalogue",
+    "Product",
+    "ProfileConflict",
+    "ProfileError",
+    "ProfileStore",
+    "Shipping",
+    "Variant",
+    "profile_warnings",
+]

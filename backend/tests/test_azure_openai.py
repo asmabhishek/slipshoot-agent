@@ -16,7 +16,7 @@ from conftest import ADMIN, LOCAL, make_settings
 from salesagent import lead_core
 from salesagent.agent_runtime import AgentRuntime
 from salesagent.config import Settings
-from salesagent.knowledge import Catalogue
+from salesagent.knowledge import Catalogue, ProfileStore
 from salesagent.llm_gateway import (
     AzureFoundryGateway,
     AzureOpenAiClient,
@@ -100,6 +100,20 @@ def test_reasoning_effort_is_sent_only_when_configured() -> None:
     assert bodies[0]["reasoning_effort"] == "low"
 
 
+def test_the_model_is_told_what_this_business_sells() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return completion()
+
+    AzureFoundryGateway(make_client(handler), "d", offering="sarees").understand(
+        UnderstandRequest("hello there")
+    )
+    system = bodies[0]["messages"][0]["content"]
+    assert "a shop selling sarees" in system and "{offering}" not in system
+
+
 def test_plain_yes_no_and_bare_numbers_never_reach_the_model() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("the model must not be called")
@@ -167,8 +181,12 @@ def test_failures_are_classified_for_retry() -> None:
 def test_agent_runs_a_turn_on_the_azure_gateway(tmp_path: Path) -> None:
     db = Database(f"sqlite:///{tmp_path / 'a.db'}")
     db.migrate(SCHEMAS)
-    catalogue = Catalogue.load(Settings(_env_file=None).catalogue_path)  # type: ignore[call-arg]
-    agent = AgentRuntime(gateway(lambda _: completion(intent="add_item", language="en")), catalogue)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    catalogue = Catalogue.load(settings.catalogue_path)
+    profile = ProfileStore(settings.business_profile_path).current()
+    agent = AgentRuntime(
+        gateway(lambda _: completion(intent="add_item", language="en")), catalogue, lambda: profile
+    )
     with db.transaction() as conn:
         lead, _ = lead_core.upsert_whatsapp_lead(conn, "919800000001", None, None)
     request_text = "I need a 4x6 rug"
@@ -326,6 +344,20 @@ def test_entra_auth_needs_no_key_but_still_needs_a_deployment() -> None:
         azure_settings(
             azure_openai_auth="entra", azure_openai_api_key=None, azure_openai_chat_deployment=""
         )
+
+
+def test_cli_auth_uses_only_the_cli_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = pytest.importorskip("azure.identity")
+    credentials: list[object] = []
+
+    def provider(credential: object, scope: str) -> Callable[[], str]:
+        credentials.append(credential)
+        return lambda: "cli-token"
+
+    monkeypatch.setattr(identity, "get_bearer_token_provider", provider)
+    settings = azure_settings(azure_openai_auth="azure_cli", azure_openai_api_key=None)
+    build_gateways(settings).close()
+    assert len(credentials) == 1 and isinstance(credentials[0], identity.AzureCliCredential)
 
 
 def test_entra_requests_carry_a_bearer_token_and_no_key() -> None:

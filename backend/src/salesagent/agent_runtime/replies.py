@@ -5,7 +5,7 @@ Every fact comes from the approved catalogue, and product answers cite the produ
 
 from __future__ import annotations
 
-from salesagent.knowledge import Catalogue, Product, Variant
+from salesagent.knowledge import BusinessProfile, Catalogue, Product, Variant
 from salesagent.llm_gateway import Field, Language, Topic
 from salesagent.orders import Line, Order, Totals, totals
 
@@ -30,8 +30,12 @@ def _pick(lang: Language, en: str, hi: str, hinglish: str) -> str:
 
 
 class Replies:
-    def __init__(self, catalogue: Catalogue) -> None:
+    def __init__(
+        self, catalogue: Catalogue, profile: BusinessProfile, channel: str = "whatsapp"
+    ) -> None:
         self._c = catalogue
+        self._p = profile
+        self._channel = channel
 
     def _pname(self, product: Product, lang: Language) -> str:
         return product.name_hi if lang == "hi" else product.name
@@ -47,26 +51,43 @@ class Replies:
         return f"{name} ({variant.label})" if len(product.variants) > 1 else name
 
     def intro(self, lang: Language) -> str:
-        b = self._c.business_name
+        p = self._p
+        if p.greeting.get(lang):
+            return p.greeting[lang]
+        b, who = p.name, p.assistant_name
+        offering = p.offering[lang]
         return _pick(
             lang,
-            f"Hello! I'm the AI assistant of {b}. I can help you choose home decor and place "
-            "an order.",
-            f"नमस्ते! मैं {b} का AI असिस्टेंट हूँ और घर की सजावट का सामान चुनने व ऑर्डर देने में "
-            "आपकी मदद के लिए यहाँ हूँ।",
-            f"Namaste! Main {b} ka AI assistant hoon. Ghar ki decor chunne aur order dene mein "
-            "aapki madad ke liye yahan hoon.",
+            (
+                f"Hello! I'm {who}, the AI assistant of {b}."
+                if who
+                else f"Hello! I'm the AI assistant of {b}."
+            )
+            + f" I can help you choose {offering} and place an order.",
+            (
+                f"नमस्ते! मेरा नाम {who} है, मैं {b} से AI असिस्टेंट हूँ"
+                if who
+                else f"नमस्ते! मैं {b} का AI असिस्टेंट हूँ"
+            )
+            + f" और {offering} चुनने व ऑर्डर देने में आपकी मदद के लिए यहाँ हूँ।",
+            (
+                f"Namaste! Mera naam {who} hai, main {b} se AI assistant hoon."
+                if who
+                else f"Namaste! Main {b} ka AI assistant hoon."
+            )
+            + f" {offering[:1].upper()}{offering[1:]} chunne aur order dene mein aapki madad "
+            "ke liye yahan hoon.",
         )
 
     def ask_need(self, lang: Language) -> str:
+        examples = self._p.examples[lang]
         return _pick(
             lang,
-            "What are you looking for? For example: vases, cushions, lamps, rugs, mirrors, wall "
-            "art or planters. Say 'catalogue' to see everything.",
-            "आप क्या ढूँढ रहे हैं? जैसे: फूलदान, कुशन, लैंप, दरी, आईना, वॉल आर्ट या प्लांटर। सब कुछ "
-            "देखने के लिए 'कैटलॉग' लिखें।",
-            "Aap kya dhoondh rahe hain? Jaise: vase, cushion, lamp, rug, mirror, wall art ya "
-            "planter. Sab kuch dekhne ke liye 'catalogue' likhein.",
+            f"What are you looking for? For example: {examples}. Say 'catalogue' to see "
+            "everything.",
+            f"आप क्या ढूँढ रहे हैं? जैसे: {examples}। सब कुछ देखने के लिए 'कैटलॉग' लिखें।",
+            f"Aap kya dhoondh rahe hain? Jaise: {examples}. Sab kuch dekhne ke liye 'catalogue' "
+            "likhein.",
         )
 
     def catalogue_list(self, lang: Language) -> str:
@@ -316,9 +337,49 @@ class Replies:
         )
 
     def policy(self, topic: Topic, lang: Language) -> str:
-        return self._c.policies[topic][lang]
+        return self._p.policies[topic][lang]
+
+    def closed(self, lang: Language) -> str:
+        return self._p.hours.closed_message.get(lang) or _pick(
+            lang,
+            "Our team is not available right now. I can still help you, and a person will "
+            "follow up during working hours if needed.",
+            "हमारी टीम अभी उपलब्ध नहीं है। मैं फिर भी आपकी मदद कर सकता हूँ, और ज़रूरत हो तो काम के "
+            "समय में कोई सदस्य संपर्क करेगा।",
+            "Hamari team abhi available nahi hai. Main phir bhi aapki madad kar sakta hoon, aur "
+            "zaroorat ho to working hours mein team contact karegi.",
+        )
+
+    def high_value(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "A member of our team will also call you to help with this order.",
+            "इस ऑर्डर में मदद के लिए हमारी टीम का एक सदस्य आपसे फ़ोन पर भी बात करेगा।",
+            "Is order mein madad ke liye hamari team ka ek member aapko call bhi karega.",
+        )
 
     def human(self, lang: Language) -> str:
+        h = self._p.handover
+        text = h.message.get(lang) or (
+            _pick(
+                lang,
+                "I've asked a member of our team to call you back shortly.",
+                "मैंने हमारी टीम के एक सदस्य से कहा है कि वे जल्द ही आपको वापस कॉल करें।",
+                "Maine hamari team ke ek member se kaha hai ki woh jald hi aapko call back karein.",
+            )
+            if self._channel == "voice"
+            else self._human_default(lang)
+        )
+        if h.contact_phone:
+            text += _pick(
+                lang,
+                f" You can also call us on {h.contact_phone}.",
+                f" आप हमें {h.contact_phone} पर कॉल भी कर सकते हैं।",
+                f" Aap hamein {h.contact_phone} par call bhi kar sakte hain.",
+            )
+        return text
+
+    def _human_default(self, lang: Language) -> str:
         return _pick(
             lang,
             "I've asked a member of our team to contact you here on WhatsApp shortly.",
@@ -383,7 +444,7 @@ class Replies:
         lang: Language,
     ) -> str:
         """A reminder about an open cart, ending with the one thing needed to finish the order."""
-        b = self._c.business_name
+        b = self._p.name
         subtotal = inr(self._shipping_totals(order).subtotal)
         items = self._line_name(order.lines[0], lang)
         extra = len(order.lines) - 1

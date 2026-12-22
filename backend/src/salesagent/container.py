@@ -6,7 +6,9 @@ from dataclasses import dataclass
 
 from salesagent.config import Settings
 from salesagent.conversation_flow import ConversationFlow
+from salesagent.knowledge import Catalogue, ProfileStore
 from salesagent.persistence import Database
+from salesagent.voice_agent import VoicePublisher
 
 
 @dataclass
@@ -14,3 +16,6 @@ class Container:
     settings: Settings
     db: Database
     flow: ConversationFlow
+    catalogue: Catalogue
+    profiles: ProfileStore
+    voice_agent: VoicePublisher

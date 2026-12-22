@@ -26,26 +26,39 @@ class Gateways:
 _COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
 
 
-def _entra_token_provider() -> Callable[[], str]:
-    """Bearer tokens for Azure OpenAI from the environment's Azure identity, refreshed as needed."""
+def entra_token_provider(
+    *, cli_only: bool, scope: str = _COGNITIVE_SERVICES_SCOPE
+) -> Callable[[], str]:
+    """Bearer tokens from the environment's Azure identity for ``scope``, refreshed as needed."""
     try:
-        from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+        from azure.identity import (
+            AzureCliCredential,
+            DefaultAzureCredential,
+            get_bearer_token_provider,
+        )
     except ImportError as exc:
         raise RuntimeError(
-            "SALESAGENT_AZURE_OPENAI_AUTH=entra needs azure-identity: "
+            "Entra authentication needs azure-identity: "
             'pip install -e ".[azure]" (run scripts\\setup.ps1)'
         ) from exc
-    return get_bearer_token_provider(DefaultAzureCredential(), _COGNITIVE_SERVICES_SCOPE)
+    credential = AzureCliCredential() if cli_only else DefaultAzureCredential()
+    return get_bearer_token_provider(credential, scope)
 
 
-def build_gateways(settings: Settings) -> Gateways:
-    """Chooses the model provider from settings. Settings validation has already checked them."""
+def build_gateways(
+    settings: Settings, offering: str | Callable[[], str] = "home decor"
+) -> Gateways:
+    """Chooses the model provider from settings. Settings validation has already checked them.
+
+    ``offering`` is what the business sells, from its profile, so the model knows the context.
+    Pass a function to pick up profile edits without a restart.
+    """
     if settings.llm_provider == "fake":
         return Gateways(FakeLlmGateway())
     api_key: str | None = None
     token_provider: Callable[[], str] | None = None
-    if settings.azure_openai_auth == "entra":
-        token_provider = _entra_token_provider()
+    if settings.azure_openai_auth in ("entra", "azure_cli"):
+        token_provider = entra_token_provider(cli_only=settings.azure_openai_auth == "azure_cli")
     else:
         key = settings.azure_openai_api_key
         if key is None:
@@ -64,6 +77,7 @@ def build_gateways(settings: Settings) -> Gateways:
         settings.azure_openai_chat_deployment.strip(),
         settings.azure_openai_max_completion_tokens,
         settings.azure_openai_reasoning_effort,
+        offering,
     )
     voice = AzureVoiceGateway(
         client,

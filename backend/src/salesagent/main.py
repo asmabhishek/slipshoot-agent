@@ -33,9 +33,16 @@ from salesagent.container import Container
 from salesagent.conversation_flow import ConversationFlow, FollowupConfig
 from salesagent.dispatcher import ChannelAdapter, Dispatcher
 from salesagent.ingestion import WHATSAPP_JOB
-from salesagent.knowledge import Catalogue
+from salesagent.knowledge import Catalogue, ProfileStore
 from salesagent.llm_gateway import Gateways, build_gateways
+from salesagent.llm_gateway.factory import entra_token_provider
 from salesagent.persistence import Database, ModuleSchema
+from salesagent.voice_agent import (
+    FOUNDRY_SCOPE,
+    FoundryAgents,
+    VoicePublisher,
+    build_definition,
+)
 from salesagent.worker import Worker
 
 logger = logging.getLogger(__name__)
@@ -64,9 +71,10 @@ def create_app(
     adapters: Mapping[str, ChannelAdapter] | None = None,
     gateways: Gateways | None = None,
     clock: Callable[[], datetime] | None = None,
+    foundry_agents: FoundryAgents | None = None,
 ) -> FastAPI:
-    """``adapters``, ``gateways`` and ``clock`` let tests substitute the channel adapters, the
-    model and the time; otherwise they are built from settings and the real clock."""
+    """``adapters``, ``gateways``, ``clock`` and ``foundry_agents`` let tests substitute the
+    channel adapters, the model, the time and Foundry; otherwise they are built from settings."""
     settings = settings or get_settings()
     observability.configure_logging(settings.log_level)
     db = Database(settings.database_url)
@@ -74,6 +82,7 @@ def create_app(
     if applied:
         logger.info("database migrated: %s", "; ".join(applied))
     catalogue = Catalogue.load(settings.catalogue_path)
+    profiles = ProfileStore(settings.business_profile_path)
     policy_key = secrets.token_bytes(32)
 
     client: httpx.Client | None = None
@@ -93,7 +102,11 @@ def create_app(
                 )
             }
 
-    gateways = gateways or build_gateways(settings)
+    def offering() -> str:
+        profile = profiles.current()
+        return profile.offering[profile.default_language]
+
+    gateways = gateways or build_gateways(settings, offering)
     clock = clock or (lambda: datetime.now(UTC))
     rules = ContactRules(
         followups_enabled=settings.followup_enabled,
@@ -106,7 +119,7 @@ def create_app(
     templates = TemplateRegistry.load(settings.templates_path)
     flow = ConversationFlow(
         db,
-        AgentRuntime(gateways.text, catalogue),
+        AgentRuntime(gateways.text, catalogue, profiles.current, clock),
         PolicyEngine(settings.channel_outbound_allowed, policy_key, rules, templates),
         Dispatcher(adapters, policy_key, clock),
         gateways.voice,
@@ -115,6 +128,23 @@ def create_app(
             timedelta(minutes=settings.followup_max_late_minutes),
         ),
         clock,
+    )
+    foundry_client: httpx.Client | None = None
+    if foundry_agents is None and settings.foundry_project_endpoint:
+        foundry_client = httpx.Client(timeout=30.0)
+        foundry_agents = FoundryAgents(
+            settings.foundry_project_endpoint,
+            entra_token_provider(
+                cli_only=settings.voice_agent_auth == "azure_cli", scope=FOUNDRY_SCOPE
+            ),
+            foundry_client,
+        )
+    voice_agent = VoicePublisher(
+        foundry_agents,
+        settings.voice_agent_name,
+        lambda profile: build_definition(
+            profile, catalogue, settings.voice_agent_model, settings.voice_agent_voice
+        ),
     )
     worker = Worker(
         db,
@@ -133,6 +163,8 @@ def create_app(
             gateways.close()
             if client:
                 client.close()
+            if foundry_client:
+                foundry_client.close()
 
     app = FastAPI(title="AI Sales Agent", version="0.1.0", lifespan=lifespan)
 
@@ -146,7 +178,7 @@ def create_app(
         return response
 
     app.state.settings = settings
-    app.state.container = Container(settings, db, flow)
+    app.state.container = Container(settings, db, flow, catalogue, profiles, voice_agent)
     app.state.worker = worker
     app.include_router(health.router)
     if settings.simulator_enabled:

@@ -216,6 +216,7 @@ class ConversationFlow:
                     text=text,
                     understanding=understanding,
                     introduced=_customer_has_been_answered(conn, conversation_id),
+                    channel="whatsapp",
                 )
                 outbound_id = int(
                     conn.execute(
@@ -266,6 +267,7 @@ class ConversationFlow:
                 text=transcript,
                 understanding=understanding,
                 introduced=_customer_has_been_answered(conn, conversation_id),
+                channel="voice",
             )
             conn.execute(
                 "INSERT INTO message (conversation_id, direction, in_reply_to, body, status, "

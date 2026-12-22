@@ -1,0 +1,132 @@
+{
+  "business_id": "griha-sajja",
+  "version": 3,
+  "updated_at": "2026-12-22T12:47:23+00:00",
+  "updated_by": "portal",
+  "identity": {
+    "name": "Griha Sajja Decor",
+    "currency": "INR",
+    "assistant_name": "",
+    "about": {
+      "en": "A small Indian home decor shop selling handcrafted cushions, vases, lamps, rugs, mirrors, wall art and planters.",
+      "hi": "एक छोटी भारतीय घरेलू सजावट की दुकान, जो हाथ से बने कुशन, फूलदान, लैंप, दरी, आईना, वॉल आर्ट और प्लांटर बेचती है।",
+      "hinglish": "Ek chhoti Indian home decor shop jo handcrafted cushion, vase, lamp, rug, mirror, wall art aur planter bechti hai."
+    },
+    "offering": {
+      "en": "home decor",
+      "hi": "घर की सजावट का सामान",
+      "hinglish": "ghar ki decor"
+    },
+    "examples": {
+      "en": "vases, cushions, lamps, rugs, mirrors, wall art or planters",
+      "hi": "फूलदान, कुशन, लैंप, दरी, आईना, वॉल आर्ट या प्लांटर",
+      "hinglish": "vase, cushion, lamp, rug, mirror, wall art ya planter"
+    }
+  },
+  "style": {
+    "tone": "warm, respectful and helpful, never pushy",
+    "formality": "friendly",
+    "emoji": "none",
+    "avoid_words": [],
+    "same_for_all_channels": true
+  },
+  "languages": {
+    "enabled": [
+      "en",
+      "hi",
+      "hinglish"
+    ],
+    "default": "en"
+  },
+  "greeting": {
+    "same_for_all_channels": true,
+    "text": {
+      "en": "",
+      "hi": "",
+      "hinglish": ""
+    }
+  },
+  "channels": {
+    "whatsapp": {
+      "assistant_name": "",
+      "tone": "",
+      "greeting": {
+        "en": "",
+        "hi": "",
+        "hinglish": ""
+      }
+    },
+    "voice": {
+      "assistant_name": "",
+      "tone": "",
+      "greeting": {
+        "en": "",
+        "hi": "",
+        "hinglish": ""
+      }
+    }
+  },
+  "hours": {
+    "enabled": false,
+    "timezone": "Asia/Kolkata",
+    "weekly": {
+      "mon": {
+        "open": "10:00",
+        "close": "19:00"
+      },
+      "tue": {
+        "open": "10:00",
+        "close": "19:00"
+      },
+      "wed": {
+        "open": "10:00",
+        "close": "19:00"
+      },
+      "thu": {
+        "open": "10:00",
+        "close": "19:00"
+      },
+      "fri": {
+        "open": "10:00",
+        "close": "19:00"
+      },
+      "sat": {
+        "open": "10:00",
+        "close": "19:00"
+      },
+      "sun": null
+    },
+    "closed_message": {
+      "en": "Our team is available Monday to Saturday, 10 am to 7 pm. I can still help you now, and a person will follow up in working hours if needed.",
+      "hi": "हमारी टीम सोमवार से शनिवार, सुबह 10 से शाम 7 बजे तक उपलब्ध है। मैं अभी भी आपकी मदद कर सकता हूँ, और ज़रूरत हो तो टीम काम के समय में संपर्क करेगी।",
+      "hinglish": "Hamari team Monday se Saturday, subah 10 se shaam 7 baje tak available hai. Main abhi bhi aapki madad kar sakta hoon, aur zaroorat ho to team working hours mein contact karegi."
+    }
+  },
+  "handover": {
+    "contact_phone": "",
+    "contact_email": "",
+    "order_total_above": 0,
+    "message": {
+      "en": "",
+      "hi": "",
+      "hinglish": ""
+    }
+  },
+  "policies": {
+    "delivery": {
+      "en": "We deliver across India in 4-7 working days. Delivery is free on orders above ₹1,499; otherwise it is ₹99.",
+      "hi": "हम पूरे भारत में 4-7 कार्य दिवसों में डिलीवरी करते हैं। ₹1,499 से ऊपर के ऑर्डर पर डिलीवरी मुफ़्त है, अन्यथा ₹99।",
+      "hinglish": "Hum poore India mein 4-7 working days mein delivery karte hain. ₹1,499 se upar ke order par delivery free hai, warna ₹99."
+    },
+    "returns": {
+      "en": "Unused items can be returned within 7 days of delivery. Damaged items are replaced free of charge.",
+      "hi": "इस्तेमाल न किए गए सामान को डिलीवरी के 7 दिनों के भीतर वापस किया जा सकता है। क्षतिग्रस्त सामान मुफ़्त बदला जाता है।",
+      "hinglish": "Use na kiye hue items delivery ke 7 din ke andar return ho sakte hain. Damaged items free mein replace hote hain."
+    },
+    "payment": {
+      "en": "You can pay on delivery (cash or UPI to the courier). No advance payment is needed.",
+      "hi": "आप डिलीवरी पर भुगतान कर सकते हैं (कूरियर को कैश या UPI)। कोई एडवांस भुगतान नहीं चाहिए।",
+      "hinglish": "Aap delivery par payment kar sakte hain (courier ko cash ya UPI). Advance payment ki zaroorat nahi hai."
+    }
+  }
+}

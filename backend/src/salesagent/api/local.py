@@ -24,6 +24,7 @@ from salesagent.conversation_flow import (
     conversation_detail,
     list_conversations,
 )
+from salesagent.knowledge import BusinessProfile, ProfileConflict, ProfileError, profile_warnings
 from salesagent.llm_gateway import LlmError, LlmUnavailable
 
 ACTOR = "portal"  # stand-in until sign-in exists
@@ -161,6 +162,84 @@ def audit_trail(
 ) -> list[dict[str, str]]:
     with _container(request).db.transaction() as conn:
         return audit.recent(conn, limit)
+
+
+def _profile_view(container: Container) -> dict[str, Any]:
+    profile = container.profiles.current()
+    shipping = container.catalogue.shipping
+    return {
+        "profile": container.profiles.raw(),
+        "warnings": profile_warnings(profile, shipping.free_above, shipping.fee),
+        "voice_agent": container.voice_agent.status(),
+        "channels": ["whatsapp", "voice"],
+    }
+
+
+@router.get("/profile")
+def business_profile(request: Request) -> dict[str, Any]:
+    return _profile_view(_container(request))
+
+
+class ProfileSave(BaseModel):
+    expected_version: int = Field(ge=1)
+    profile: dict[str, Any]
+
+
+def _saved(container: Container, action: str, profile: BusinessProfile) -> dict[str, Any]:
+    with container.db.transaction() as conn:
+        audit.record(conn, ACTOR, action, f"business_profile:{profile.business_id}",
+                     f"version {profile.version}")  # fmt: skip
+    container.voice_agent.publish(profile)
+    return _profile_view(container)
+
+
+@router.put("/profile")
+def save_business_profile(body: ProfileSave, request: Request) -> dict[str, Any]:
+    """Saves a new version, then starts publishing the voice agent in the background."""
+    container = _container(request)
+    try:
+        profile = container.profiles.save(body.profile, body.expected_version, ACTOR)
+    except ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProfileError as exc:
+        raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
+    return _saved(container, "profile.save", profile)
+
+
+@router.get("/profile/history")
+def business_profile_history(request: Request) -> list[dict[str, Any]]:
+    return _container(request).profiles.history()
+
+
+class ProfileRestore(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
+@router.post("/profile/restore/{version}")
+def restore_business_profile(
+    version: int, body: ProfileRestore, request: Request
+) -> dict[str, Any]:
+    container = _container(request)
+    try:
+        profile = container.profiles.restore(version, body.expected_version, ACTOR)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProfileError as exc:
+        raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
+    return _saved(container, "profile.restore", profile)
+
+
+@router.get("/profile/voice")
+def voice_agent_status(request: Request) -> dict[str, Any]:
+    return _container(request).voice_agent.status()
+
+
+@router.post("/profile/voice/publish")
+def publish_voice_agent(request: Request) -> dict[str, Any]:
+    container = _container(request)
+    return container.voice_agent.publish(container.profiles.current())
 
 
 @router.post("/voice/turn")

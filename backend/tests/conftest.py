@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import shutil
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -175,8 +176,14 @@ class Harness:
 
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    # Tests edit a copy, never the repo's profile.
+    profile = tmp_path / "business_profile.json"
+    if not profile.exists():
+        source = Settings(_env_file=None).business_profile_path  # type: ignore[call-arg]
+        shutil.copyfile(source, profile)
     values: dict[str, Any] = {
         "database_url": f"sqlite:///{tmp_path / 'test.db'}",
+        "business_profile_path": profile,
         "simulator_enabled": True,
         "simulator_webhook_secret": SecretStr(APP_SECRET),
         "simulator_verify_token": SecretStr(VERIFY_TOKEN),

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
@@ -59,7 +60,9 @@ export default function Home() {
     <main>
       <p className="eyebrow">LOCAL DEVELOPMENT / NO SIGN-IN YET</p>
       <h1>Sales agent portal</h1>
-      <p className="muted">Phone numbers are masked. Refreshes every 3 seconds.</p>
+      <p className="muted">
+        Phone numbers are masked. Refreshes every 3 seconds. <Link href="/profile">Business profile →</Link>
+      </p>
       {message && <p className={`notice${message.error ? " error" : ""}`} role="status">{message.text}</p>}
 
       <div className="grid">
