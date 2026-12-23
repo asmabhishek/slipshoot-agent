@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from salesagent import agent_runtime, audit, handover_tasks, ingestion, lead_core, scheduler
-from salesagent.agent_runtime import AgentRuntime
+from salesagent.agent_runtime import AgentRuntime, Cover
 from salesagent.contact_policy import (
     SERVICE,
     Denied,
@@ -20,6 +20,7 @@ from salesagent.contact_policy import (
     record_consent,
     record_contact,
 )
+from salesagent.conversation_flow import ownership
 from salesagent.conversation_flow.followups import (
     CART_FOLLOWUP,
     FOLLOWUP_SCHEMA,
@@ -70,6 +71,11 @@ MIGRATIONS = (
 ALTER TABLE message ADD COLUMN purpose TEXT NOT NULL DEFAULT 'reply';
 UPDATE message SET purpose = 'followup' WHERE direction = 'out' AND in_reply_to IS NULL;
 """,
+    ),
+    Migration(
+        3,
+        "conversation.owner: a salesperson can take a chat over; the agent covers when they can't",
+        ownership.MIGRATION_SQL,
     ),
 )
 
@@ -150,6 +156,7 @@ class ConversationFlow:
         voice: VoiceGateway | None = None,
         followups: FollowupConfig | None = None,
         clock: Callable[[], datetime] | None = None,
+        handover: ownership.HandoverConfig | None = None,
     ) -> None:
         self._db = db
         self._agent = agent
@@ -158,6 +165,11 @@ class ConversationFlow:
         self._voice = voice
         self._followups = followups or FollowupConfig()
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._handover = handover or ownership.HandoverConfig()
+
+    @property
+    def handover(self) -> ownership.HandoverConfig:
+        return self._handover
 
     def handle_whatsapp_event(self, payload: dict[str, Any]) -> None:
         """Job handler for one captured WhatsApp event. Safe to run again after a failure."""
@@ -208,13 +220,37 @@ class ConversationFlow:
                     conn, phone, CHANNEL, SERVICE, "granted", "inbound_message",
                     f"message:{message['id']}", moment,
                 )  # fmt: skip
+        self._answer(conversation_id, inbound_id, text, waited=False)
+
+    def _answer(
+        self, conversation_id: int, inbound_id: int, text: str | None, waited: bool
+    ) -> str | None:
+        """Answers one customer message, or waits for the salesperson who owns the chat.
+
+        Returns the delivery outcome, or None when nothing was sent (already answered, or silent).
+        """
+        moment = self._clock()
+        now = moment.isoformat()
+        # Phase 1 (short transaction): decide who answers and what the model must read.
+        with self._db.transaction() as conn:
             replied = conn.execute(
                 "SELECT id FROM message WHERE in_reply_to = ?", (inbound_id,)
             ).fetchone()
+            mode = ownership.decide(
+                conn, ownership.load(conn, conversation_id), self._handover, moment, waited
+            )
+            if not replied and mode.kind == "silent":
+                self._wait_for_staff(conn, conversation_id, inbound_id, mode, moment)
+                return None
             request = (
                 None
                 if replied or text is None
-                else self._agent.request_for(conn, conversation_id, text)
+                else self._agent.request_for(
+                    conn,
+                    conversation_id,
+                    text,
+                    ownership.history(conn, conversation_id, inbound_id),
+                )
             )
 
         # The model call can take seconds, so it runs with no database transaction open.
@@ -228,35 +264,189 @@ class ConversationFlow:
             if existing:
                 outbound_id = int(existing["id"])
             else:
+                head = conn.execute(
+                    "SELECT c.lead_id, l.phone FROM conversation c JOIN lead l ON l.id = c.lead_id "
+                    "WHERE c.id = ?",
+                    (conversation_id,),
+                ).fetchone()
+                own = ownership.load(conn, conversation_id)
+                mode = ownership.decide(conn, own, self._handover, moment, waited)
+                if mode.kind == "silent":  # the salesperson took over while the model was reading
+                    self._wait_for_staff(conn, conversation_id, inbound_id, mode, moment)
+                    return None
                 reply = self._agent.handle(
                     conn,
                     conversation_id=conversation_id,
-                    lead_id=lead.id,
+                    lead_id=head["lead_id"],
                     text=text,
                     understanding=understanding,
                     introduced=_customer_has_been_answered(conn, conversation_id),
                     channel="whatsapp",
+                    hold=mode.kind == "hold",
+                    cover=Cover(mode.staff, mode.back)
+                    if mode.kind == "cover" and mode.staff
+                    else None,
                 )
+                body = reply.text
+                if mode.notice:
+                    notice = self._agent.cover_notice(
+                        mode.notice,
+                        mode.staff or "our team",
+                        mode.back,
+                        reply.language,
+                        "whatsapp",
+                    )
+                    body = f"{notice}\n\n{body}"
+                    conn.execute(
+                        "UPDATE conversation SET notice_at = ?, notice_reason = ? WHERE id = ?",
+                        (now, mode.notice, conversation_id),
+                    )
+                    audit.record(
+                        conn, "agent", "conversation.cover", f"conversation:{conversation_id}",
+                        f"{mode.notice} for {mode.staff or 'pending handover'}",
+                    )  # fmt: skip
                 outbound_id = int(
                     conn.execute(
                         "INSERT INTO message (conversation_id, direction, in_reply_to, body, "
                         "status, created_at) VALUES (?, 'out', ?, ?, 'pending', ?)",
-                        (conversation_id, inbound_id, reply.text, now),
+                        (conversation_id, inbound_id, body, now),
                     ).lastrowid
                     or 0
                 )
+                if reply.wants_person and own.owner == "agent":
+                    conn.execute(
+                        "UPDATE conversation SET owner = 'pending', owner_since = ? WHERE id = ?",
+                        (now, conversation_id),
+                    )
                 if reply.handover_reason:
-                    handover_tasks.create_task(conn, lead.id, "handover", reply.handover_reason)
+                    handover_tasks.create_task(
+                        conn, head["lead_id"], "handover", reply.handover_reason
+                    )
                 lead_core.agent_update(
                     conn,
-                    lead.id,
+                    head["lead_id"],
                     _status_events(reply, understanding.intent if understanding else None),
                     moment,
                 )
                 plan_followups(
-                    conn, self._followups, conversation_id, phone, inbound_id, reply, moment
+                    conn, self._followups, conversation_id, head["phone"], inbound_id, reply,
+                    moment, allow_reminders=own.owner == "agent" and not reply.wants_person,
+                )  # fmt: skip
+        return self._deliver(outbound_id)
+
+    def _wait_for_staff(
+        self,
+        conn: sqlite3.Connection,
+        conversation_id: int,
+        inbound_id: int,
+        mode: ownership.Mode,
+        moment: datetime,
+    ) -> None:
+        """The salesperson owns the chat and is available: give them time to answer first."""
+        subject = f"conversation:{conversation_id}"
+        # Reminders would talk over the salesperson.
+        scheduler.cancel_pending(conn, CART_FOLLOWUP, subject, "staff_owns_chat", moment)
+        scheduler.schedule(
+            conn,
+            ownership.STAFF_IDLE,
+            subject,
+            f"idle:{conversation_id}:{inbound_id}",
+            1,
+            mode.wait_until or moment,
+            {"conversation_id": conversation_id, "inbound_id": inbound_id},
+            moment,
+        )
+
+    def take_over(self, conversation_id: int, staff: str, by: str) -> None:
+        """A person answers this chat from now on; the agent only covers when they cannot."""
+        moment = self._clock()
+        with self._db.transaction() as conn:
+            lead_id = self._lead_of(conn, conversation_id)
+            conn.execute(
+                "UPDATE conversation SET owner = 'staff', owner_staff = ?, owner_since = ? "
+                "WHERE id = ?",
+                (staff, moment.isoformat(), conversation_id),
+            )
+            handover_tasks.finish_open(conn, lead_id, "handover", by)
+            scheduler.cancel_pending(
+                conn, CART_FOLLOWUP, f"conversation:{conversation_id}", "staff_owns_chat", moment
+            )
+            audit.record(
+                conn, by, "conversation.takeover", f"conversation:{conversation_id}", staff
+            )
+
+    def hand_back(self, conversation_id: int, by: str) -> bool:
+        """The agent owns the chat again. Returns True if it will answer a waiting customer."""
+        moment = self._clock()
+        with self._db.transaction() as conn:
+            self._lead_of(conn, conversation_id)
+            conn.execute(
+                "UPDATE conversation SET owner = 'agent', owner_staff = NULL, owner_since = ?, "
+                "notice_at = NULL, notice_reason = NULL WHERE id = ?",
+                (moment.isoformat(), conversation_id),
+            )
+            subject = f"conversation:{conversation_id}"
+            scheduler.cancel_pending(conn, ownership.STAFF_IDLE, subject, "handed_back", moment)
+            audit.record(conn, by, "conversation.handback", subject, "agent")
+            last = conn.execute(
+                "SELECT id, direction, body FROM message WHERE conversation_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+            if last is None or last["direction"] != "in":
+                return False
+            scheduler.schedule(
+                conn,
+                ownership.STAFF_IDLE,
+                subject,
+                f"handback:{conversation_id}:{last['id']}:{moment.isoformat()}",
+                1,
+                moment,
+                {"conversation_id": conversation_id, "inbound_id": int(last["id"])},
+                moment,
+            )
+            return True
+
+    def staff_send(self, conversation_id: int, staff: str, body: str, by: str) -> str:
+        """A salesperson writes to the customer. Writing takes the chat over."""
+        body = body.strip()
+        if not body or len(body) > 1000:
+            raise ValueError("A message must be 1 to 1000 characters")
+        moment = self._clock()
+        with self._db.transaction() as conn:
+            own = ownership.load(conn, conversation_id)
+            if own.owner != "staff" or own.staff != staff:
+                lead_id = self._lead_of(conn, conversation_id)
+                conn.execute(
+                    "UPDATE conversation SET owner = 'staff', owner_staff = ?, owner_since = ? "
+                    "WHERE id = ?",
+                    (staff, moment.isoformat(), conversation_id),
                 )
-        self._deliver(outbound_id)
+                handover_tasks.finish_open(conn, lead_id, "handover", by)
+                audit.record(
+                    conn, by, "conversation.takeover", f"conversation:{conversation_id}", staff
+                )
+            subject = f"conversation:{conversation_id}"
+            scheduler.cancel_pending(conn, ownership.STAFF_IDLE, subject, "staff_replied", moment)
+            scheduler.cancel_pending(conn, CART_FOLLOWUP, subject, "staff_owns_chat", moment)
+            message_id = int(
+                conn.execute(
+                    "INSERT INTO message (conversation_id, direction, body, status, purpose, "
+                    "author, created_at) VALUES (?, 'out', ?, 'pending', 'staff', ?, ?)",
+                    (conversation_id, body, staff, moment.isoformat()),
+                ).lastrowid
+                or 0
+            )
+        return self._deliver(message_id)
+
+    @staticmethod
+    def _lead_of(conn: sqlite3.Connection, conversation_id: int) -> int:
+        row = conn.execute(
+            "SELECT lead_id FROM conversation WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"No conversation {conversation_id}")
+        return int(row["lead_id"])
 
     def voice_turn(
         self, phone: str, audio: bytes, filename: str, content_type: str
@@ -388,11 +578,43 @@ class ConversationFlow:
             entry = scheduler.get(conn, int(payload["entry_id"]))
         if entry is None or entry.status != "enqueued":
             return
+        if entry.kind == ownership.STAFF_IDLE:
+            self._staff_idle(entry)
+            return
         if entry.kind != CART_FOLLOWUP:
             with self._db.transaction() as conn:
                 scheduler.finish(conn, entry.id, "skipped", "unknown_kind", self._clock())
             return
         self._cart_followup(entry)
+
+    def _staff_idle(self, entry: scheduler.Entry) -> None:
+        """The salesperson had time to answer a waiting customer. If nobody has, the agent does."""
+        moment = self._clock()
+        conversation_id = int(entry.payload["conversation_id"])
+        inbound_id = int(entry.payload["inbound_id"])
+        with self._db.transaction() as conn:
+            message = conn.execute(
+                "SELECT body, direction FROM message WHERE id = ? AND conversation_id = ?",
+                (inbound_id, conversation_id),
+            ).fetchone()
+            later = conn.execute(
+                "SELECT direction FROM message WHERE conversation_id = ? AND id > ? "
+                "ORDER BY id LIMIT 1",
+                (conversation_id, inbound_id),
+            ).fetchone()
+            if message is None or message["direction"] != "in":
+                scheduler.finish(conn, entry.id, "cancelled", "no_message", moment)
+                return
+            if later is not None:
+                reason = "customer_wrote_again" if later["direction"] == "in" else "answered"
+                scheduler.finish(conn, entry.id, "cancelled", reason, moment)
+                return
+            body = str(message["body"])
+        # Non-text messages are stored as "[image]" and the like; the agent sees them as such.
+        text = None if body.startswith("[") and body.endswith("]") else body
+        outcome = self._answer(conversation_id, inbound_id, text, waited=True)
+        with self._db.transaction() as conn:
+            scheduler.finish(conn, entry.id, "done", outcome or "nothing_sent", self._clock())
 
     def _cart_followup(self, entry: scheduler.Entry) -> None:
         """Sends one reminder, but only if everything is still true *now*: nothing planned earlier
@@ -544,14 +766,14 @@ def list_conversations(conn: sqlite3.Connection, limit: int = 50) -> list[dict[s
 
 def conversation_detail(conn: sqlite3.Connection, conversation_id: int) -> dict[str, Any] | None:
     head = conn.execute(
-        "SELECT c.id, c.lead_id, c.channel, l.phone, l.name FROM conversation c "
-        "JOIN lead l ON l.id = c.lead_id WHERE c.id = ?",
+        "SELECT c.id, c.lead_id, c.channel, c.owner, c.owner_staff, c.owner_since, l.phone, "
+        "l.name FROM conversation c JOIN lead l ON l.id = c.lead_id WHERE c.id = ?",
         (conversation_id,),
     ).fetchone()
     if head is None:
         return None
     messages = conn.execute(
-        "SELECT direction, purpose, body, status, error, created_at FROM message "
+        "SELECT direction, purpose, author, body, status, error, created_at FROM message "
         "WHERE conversation_id = ? ORDER BY id",
         (conversation_id,),
     ).fetchall()
@@ -562,6 +784,9 @@ def conversation_detail(conn: sqlite3.Connection, conversation_id: int) -> dict[
         "phone": lead_core.mask_phone(head["phone"]),
         "name": head["name"],
         "step": agent_runtime.conversation_step(conn, conversation_id),
+        "owner": head["owner"],
+        "owner_staff": head["owner_staff"],
+        "owner_since": head["owner_since"],
         "consent": consent_history(conn, head["phone"]),
         "messages": [dict(m) for m in messages],
     }

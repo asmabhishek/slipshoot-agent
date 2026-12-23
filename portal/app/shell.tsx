@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import type { Role } from "../lib/api";
+import { api, type Presence, type Role } from "../lib/api";
 import { ROLE_LABEL, useUser } from "../lib/user";
 
 const EVERYONE: Role[] = ["admin", "manager", "sales"];
@@ -32,6 +32,83 @@ function Icon({ path }: { path: string }) {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg>
+  );
+}
+
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const clock = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString("en-IN", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
+
+/** The signed-in person's availability. While they are unavailable the agent covers their chats. */
+function PresenceControl() {
+  const [me, setMe] = useState<Presence | null>(null);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    const load = () => api<Presence>("me/presence").then((p) => { if (live) setMe(p); }).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(load, 60_000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, []);
+
+  if (me === null) return null;
+
+  async function save(body: unknown) {
+    try {
+      setMe(await api<Presence>("me/presence", { method: "PUT", body }));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  const status = me.reason ?? "available";
+  const label = me.reason === "meeting" ? `In a meeting until ${clock(me.until)}`
+    : me.reason === "off_hours" ? "Off hours, agent covering" : "Available";
+
+  return (
+    <div className="presence-wrap">
+      <button className="presence-chip" aria-expanded={open} aria-controls="presence-menu" onClick={() => setOpen(!open)}>
+        <span className={`dot ${status}`} aria-hidden="true" /><span className="presence-label">{label}</span>
+      </button>
+      {open && (
+        <div id="presence-menu" className="presence-menu">
+          <p className="muted" style={{ margin: 0 }}>
+            While you are in a meeting or outside your hours, the AI agent answers your customers and hands them back when you return.
+          </p>
+          <div className="row">
+            {me.reason === "meeting"
+              ? <button onClick={() => void save({ meeting_minutes: 0 })}>End meeting</button>
+              : [30, 60, 120].map((m) => (
+                <button key={m} className="secondary" onClick={() => void save({ meeting_minutes: m })}>
+                  Meeting {m < 60 ? `${m} min` : `${m / 60} h`}
+                </button>
+              ))}
+          </div>
+          <fieldset>
+            <legend>Working hours ({me.timezone})</legend>
+            <div className="row">
+              {DAYS.map((d) => (
+                <label key={d} className="day">
+                  <input type="checkbox" checked={me.days.includes(d)} onChange={(e) => void save({
+                    hours: { days: e.target.checked ? [...me.days, d] : me.days.filter((x) => x !== d), start: me.start, end: me.end },
+                  })} />{d.charAt(0).toUpperCase() + d.slice(1)}
+                </label>
+              ))}
+            </div>
+            <div className="row">
+              <label>From <input type="time" defaultValue={me.start}
+                onBlur={(e) => { if (e.target.value && e.target.value !== me.start) void save({ hours: { days: me.days, start: e.target.value, end: me.end } }); }} /></label>
+              <label>To <input type="time" defaultValue={me.end}
+                onBlur={(e) => { if (e.target.value && e.target.value !== me.end) void save({ hours: { days: me.days, start: me.start, end: e.target.value } }); }} /></label>
+            </div>
+          </fieldset>
+          {error && <p className="notice error">{error}</p>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -85,6 +162,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </button>
           {pathname === "/" && user.role === "sales" && <span className="mobile-page-title">My Day</span>}
           <span className="topbar-space" />
+          <PresenceControl key={user.id} />
           <label className="viewing">
             <span className="viewing-label">Viewing as</span>
             <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>

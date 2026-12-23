@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     # Entries found this late (for example after an outage) are skipped, not sent in a burst.
     followup_max_late_minutes: int = Field(default=360, ge=1)
     followup_max_per_minute: int = Field(default=30, ge=1)
+    # A customer who asked for a person gets holding replies this long before the agent sells again.
+    handover_wait_minutes: int = Field(default=15, ge=1, le=240)
+    # An available salesperson who owns a chat has this long to answer before the agent steps in.
+    staff_idle_minutes: int = Field(default=15, ge=1, le=240)
     contact_hours_start: int = Field(default=9, ge=0, le=23)
     contact_hours_end: int = Field(default=21, ge=1, le=24)
     contact_max_followups_per_day: int = Field(default=1, ge=1)

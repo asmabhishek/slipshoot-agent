@@ -8,7 +8,9 @@ from salesagent.agent_runtime.runtime import (
     SCHEMA,
     AgentReply,
     AgentRuntime,
+    Cover,
     FollowupContent,
+    cart_changed_by_staff,
     conversation_step,
 )
 
@@ -17,6 +19,8 @@ __all__ = [
     "SCHEMA",
     "AgentReply",
     "AgentRuntime",
+    "Cover",
     "FollowupContent",
+    "cart_changed_by_staff",
     "conversation_step",
 ]

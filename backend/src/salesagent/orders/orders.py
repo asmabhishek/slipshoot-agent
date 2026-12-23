@@ -4,6 +4,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from salesagent.persistence import Migration
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sales_order (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,6 +36,22 @@ CREATE TABLE IF NOT EXISTS order_line (
 );
 """
 
+MIGRATIONS = (
+    Migration(
+        2,
+        "deals a salesperson agreed with the customer",
+        """
+ALTER TABLE sales_order ADD COLUMN discount_pct INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sales_order ADD COLUMN discount INTEGER;
+ALTER TABLE sales_order ADD COLUMN deal_by TEXT;
+ALTER TABLE sales_order ADD COLUMN deal_at TEXT;
+ALTER TABLE sales_order ADD COLUMN deal_note TEXT;
+""",
+    ),
+)
+
+MAX_DISCOUNT_PCT = 50
+
 
 @dataclass(frozen=True)
 class Line:
@@ -54,6 +72,7 @@ class Totals:
     subtotal: int
     shipping: int
     total: int
+    discount: int = 0
 
 
 @dataclass(frozen=True)
@@ -63,12 +82,26 @@ class Order:
     status: str
     number: str | None
     lines: tuple[Line, ...]
+    # A deal a salesperson recorded: the agent may quote and confirm only these terms.
+    discount_pct: int = 0
+    deal_by: str | None = None
+    deal_note: str | None = None
+
+    @property
+    def has_deal(self) -> bool:
+        return self.deal_by is not None
 
 
-def totals(lines: tuple[Line, ...], free_above: int, fee: int) -> Totals:
+def totals(lines: tuple[Line, ...], free_above: int, fee: int, discount_pct: int = 0) -> Totals:
     subtotal = sum(line.amount for line in lines)
-    shipping = 0 if not lines or subtotal > free_above else fee
-    return Totals(subtotal, shipping, subtotal + shipping)
+    discount = subtotal * discount_pct // 100
+    payable = subtotal - discount
+    shipping = 0 if not lines or payable > free_above else fee
+    return Totals(subtotal, shipping, payable + shipping, discount)
+
+
+def order_totals(order: Order, free_above: int, fee: int) -> Totals:
+    return totals(order.lines, free_above, fee, order.discount_pct)
 
 
 def _lines(conn: sqlite3.Connection, order_id: int) -> tuple[Line, ...]:
@@ -81,7 +114,16 @@ def _lines(conn: sqlite3.Connection, order_id: int) -> tuple[Line, ...]:
 
 
 def _order(conn: sqlite3.Connection, row: sqlite3.Row) -> Order:
-    return Order(row["id"], row["lead_id"], row["status"], row["number"], _lines(conn, row["id"]))
+    return Order(
+        row["id"],
+        row["lead_id"],
+        row["status"],
+        row["number"],
+        _lines(conn, row["id"]),
+        row["discount_pct"] or 0,
+        row["deal_by"],
+        row["deal_note"],
+    )
 
 
 def get_draft(conn: sqlite3.Connection, lead_id: int) -> Order | None:
@@ -132,6 +174,37 @@ def clear(conn: sqlite3.Connection, order_id: int) -> None:
     conn.execute("DELETE FROM order_line WHERE order_id = ?", (order_id,))
 
 
+def set_deal(
+    conn: sqlite3.Connection,
+    lead_id: int,
+    lines: tuple[Line, ...],
+    discount_pct: int,
+    by: str,
+    note: str | None = None,
+) -> Order:
+    """A salesperson records what they agreed: the draft's lines are replaced by these, at this
+    discount. People are not bound by the agent's per-line quantity cap."""
+    if not lines:
+        raise ValueError("A deal needs at least one item")
+    if not 0 <= discount_pct <= MAX_DISCOUNT_PCT:
+        raise ValueError(f"Discount must be between 0 and {MAX_DISCOUNT_PCT}%")
+    if any(line.quantity < 1 for line in lines):
+        raise ValueError("Quantities must be at least 1")
+    draft = get_or_create_draft(conn, lead_id)
+    clear(conn, draft.id)
+    for line in lines:
+        add_line(conn, draft.id, line)
+    conn.execute(
+        "UPDATE sales_order SET discount_pct = ?, deal_by = ?, deal_at = ?, deal_note = ? "
+        "WHERE id = ?",
+        (discount_pct, by, datetime.now(UTC).isoformat(), note, draft.id),
+    )
+    order = get_draft(conn, lead_id)
+    if order is None:
+        raise RuntimeError("Draft order disappeared")
+    return order
+
+
 def confirm(
     conn: sqlite3.Connection,
     order_id: int,
@@ -147,10 +220,11 @@ def confirm(
     )
     if order.status != "draft" or not order.lines:
         raise ValueError("Only a non-empty draft order can be confirmed")
-    amounts = totals(order.lines, free_above, fee)
+    amounts = order_totals(order, free_above, fee)
     conn.execute(
         "UPDATE sales_order SET status = 'confirmed', number = ?, customer_name = ?, address = ?, "
-        "pincode = ?, subtotal = ?, shipping = ?, total = ?, confirmed_at = ? WHERE id = ?",
+        "pincode = ?, subtotal = ?, shipping = ?, total = ?, discount = ?, confirmed_at = ? "
+        "WHERE id = ?",
         (
             f"ORD-{order_id:05d}",
             customer_name,
@@ -159,6 +233,7 @@ def confirm(
             amounts.subtotal,
             amounts.shipping,
             amounts.total,
+            amounts.discount,
             datetime.now(UTC).isoformat(),
             order_id,
         ),
@@ -171,7 +246,8 @@ def confirm(
 def list_confirmed(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, object]]:
     rows = conn.execute(
         "SELECT o.id, o.number, o.customer_name, o.address, o.pincode, o.subtotal, o.shipping, "
-        "o.total, o.confirmed_at, l.phone FROM sales_order o JOIN lead l ON l.id = o.lead_id "
+        "o.total, o.discount, o.discount_pct, o.deal_by, o.confirmed_at, l.phone "
+        "FROM sales_order o JOIN lead l ON l.id = o.lead_id "
         "WHERE o.status = 'confirmed' ORDER BY o.id DESC LIMIT ?",
         (limit,),
     ).fetchall()

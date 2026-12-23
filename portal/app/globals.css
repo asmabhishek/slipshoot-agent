@@ -52,6 +52,22 @@ input { border: 1px solid var(--field); border-radius: .35rem; padding: .4rem; f
 .chat { display: flex; flex-direction: column; gap: .35rem; background: var(--sunken); padding: .6rem; border-radius: .5rem; max-height: 22rem; overflow: auto; }
 .bubble { max-width: 80%; padding: .4rem .6rem; border-radius: .5rem; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .88rem; }
 .bubble.out { align-self: flex-end; background: var(--accent-soft); }
+.bubble.out.staff { background: var(--good-soft); border-right: .2rem solid var(--good); }
+.owner-banner .composer { display: flex; gap: .5rem; align-items: flex-end; margin-top: .5rem; }
+.owner-banner textarea { flex: 1; min-width: 0; resize: vertical; font: inherit; padding: .4rem; border-radius: .35rem; border: 1px solid var(--line, #ccd); background: var(--surface); color: inherit; }
+.deal { border: 1px solid var(--accent-soft); border-radius: .5rem; padding: .6rem .75rem; margin: .5rem 0; display: grid; gap: .4rem; }
+.deal-lines { margin: 0; padding-left: 1.1rem; }
+.deal-row { flex-wrap: wrap; align-items: flex-end; }
+.deal-row select { min-width: 0; max-width: 100%; }
+.presence-wrap { position: relative; }
+.presence-chip { display: inline-flex; gap: .4rem; align-items: center; background: var(--surface); color: inherit; border: 1px solid var(--accent-soft); border-radius: 1rem; padding: .3rem .7rem; font-size: .82rem; }
+.presence-chip .dot, .presence .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--good); }
+.presence-chip .dot.meeting { background: var(--amber); }
+.presence-chip .dot.off_hours { background: var(--muted); }
+.presence-menu { position: absolute; right: 0; top: calc(100% + .4rem); z-index: 30; width: min(22rem, 90vw); display: grid; gap: .6rem; padding: .8rem; background: var(--surface); border-radius: .5rem; box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .18); }
+.presence-menu fieldset { border: 1px solid var(--accent-soft); border-radius: .4rem; display: grid; gap: .4rem; }
+.presence-menu .day { font-size: .8rem; display: inline-flex; gap: .2rem; align-items: center; }
+@media (max-width: 40rem) { .presence-label { display: none; } }
 .bubble small { display: block; color: var(--muted); font-size: .72rem; margin-top: .2rem; }
 tr.selected td { background: var(--accent-soft); }
 @media (max-width: 64rem) { .grid { grid-template-columns: 1fr; } }

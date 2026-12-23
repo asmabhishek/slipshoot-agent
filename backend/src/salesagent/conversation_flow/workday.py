@@ -33,7 +33,9 @@ SELECT l.id, l.phone, COALESCE(l.name, l.profile_name) AS name, l.status, l.assi
        (SELECT x.body FROM message x JOIN conversation c ON c.id = x.conversation_id
            WHERE c.lead_id = l.id AND x.direction = 'in' ORDER BY x.id DESC LIMIT 1) AS inquiry,
        (SELECT MAX(changed_at) FROM lead_status_change
-           WHERE lead_id = l.id AND changed_by != 'agent') AS staff_at
+           WHERE lead_id = l.id AND changed_by != 'agent') AS staff_at,
+       (SELECT owner FROM conversation WHERE lead_id = l.id LIMIT 1) AS owner,
+       (SELECT owner_staff FROM conversation WHERE lead_id = l.id LIMIT 1) AS owner_staff
 FROM lead l
 LEFT JOIN message m ON m.id = (
     SELECT MAX(x.id) FROM message x JOIN conversation c ON c.id = x.conversation_id
@@ -66,7 +68,7 @@ def _need(row: sqlite3.Row, now: datetime) -> dict[str, Any] | None:
     if not (handled and handled > row["last_at"]):
         if row["last_direction"] == "in" and silence > UNANSWERED_AFTER:
             return need("unanswered")
-        if row["last_purpose"] == "reply" and row["last_status"] in ("failed", "denied"):
+        if row["last_purpose"] in ("reply", "staff") and row["last_status"] in ("failed", "denied"):
             return need("undelivered", row["last_error"])
     if handled and now - datetime.fromisoformat(handled) < QUIET_AFTER:
         return None
@@ -90,6 +92,7 @@ def _activity(
             {
                 "customer_messages": 0,
                 "agent_replies": 0,
+                "staff_replies": 0,
                 "reminders": 0,
                 "status_from": None,
                 "status_to": None,
@@ -117,6 +120,8 @@ def _activity(
                 if row["direction"] == "in"
                 else "reminders"
                 if row["purpose"] == "followup"
+                else "staff_replies"
+                if row["purpose"] == "staff"
                 else "agent_replies"
             )
             of(row["lead_id"], row["at"])[key] += row["n"]
@@ -165,6 +170,8 @@ def workday(
             "last_message": (row["last_body"] or "")[:80],
             "inquiry": (row["inquiry"] or "")[:120],
             "last_direction": row["last_direction"],
+            "owner": row["owner"] or "agent",
+            "owner_staff": row["owner_staff"],
             "is_new": datetime.fromisoformat(row["created_at"]) > since,
             "need": _need(row, now),
         }
@@ -188,7 +195,14 @@ def workday(
     recent = sorted(activity.items(), key=lambda item: str(item[1]["last_at"]), reverse=True)
     totals = {
         key: sum(int(entry[key]) for entry in activity.values())
-        for key in ("customer_messages", "agent_replies", "reminders", "orders", "order_value")
+        for key in (
+            "customer_messages",
+            "agent_replies",
+            "staff_replies",
+            "reminders",
+            "orders",
+            "order_value",
+        )  # fmt: skip
     }
     view = {
         "todo": sorted(taken, key=urgency)[:MAX_ROWS],

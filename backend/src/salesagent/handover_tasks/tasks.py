@@ -32,7 +32,31 @@ CREATE TABLE staff_seen (
 );
 """,
     ),
+    Migration(
+        3,
+        "staff working hours and meetings, so the agent knows when to cover",
+        """
+CREATE TABLE staff_presence (
+    staff TEXT PRIMARY KEY,
+    days TEXT NOT NULL,
+    work_start TEXT NOT NULL,
+    work_end TEXT NOT NULL,
+    meeting_until TEXT,
+    updated_at TEXT NOT NULL
+);
+""",
+    ),
 )
+
+
+def finish_open(conn: sqlite3.Connection, lead_id: int, kind: str, by: str) -> int:
+    """Closes every open task of one kind for a lead, e.g. a handover once someone takes over."""
+    rows = conn.execute(
+        "SELECT id FROM task WHERE lead_id = ? AND kind = ? AND status = 'open'", (lead_id, kind)
+    ).fetchall()
+    for row in rows:
+        finish_task(conn, int(row["id"]), by)
+    return len(rows)
 
 
 def create_task(conn: sqlite3.Connection, lead_id: int, kind: str, reason: str) -> int:

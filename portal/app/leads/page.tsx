@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  api, ApiError, type ConversationDetail, type LeadDetail, type LeadList, type LeadStatus,
+  api, ApiError, type Cart, type CatalogueItem, type ConversationDetail, type LeadDetail, type LeadList, type LeadStatus,
 } from "../../lib/api";
 import { money, time } from "../../lib/format";
 import { useUser } from "../../lib/user";
@@ -108,14 +108,17 @@ function Leads() {
     return ids.reduce((sum, s) => sum + (list.counts[s] ?? 0), 0);
   };
 
-  async function act(label: string, run: () => Promise<unknown>) {
+  async function act(label: string, run: () => Promise<unknown>): Promise<boolean> {
+    let ok = true;
     try {
       await run();
       setMessage({ text: `${label}: done`, error: false });
     } catch (error) {
+      ok = false;
       setMessage({ text: `${label} failed: ${(error as Error).message}`, error: true });
     }
     await refresh();
+    return ok;
   }
 
   return (
@@ -208,8 +211,10 @@ function Leads() {
               assignees={[...new Set([
                 ...users.filter((u) => u.role === "sales").map((u) => u.name), ...(list?.options.assignees ?? []),
               ])]}
-              canAssign={!sales} canEdit={!sales || detail.assigned_to === user.name}
+              canAssign={!sales} canEdit={!sales || detail.assigned_to === user.name} me={user.name}
               onSelectLead={select}
+              onChat={(label, path, body) => act(label, () =>
+                api(`conversations/${chat?.id}/${path}`, { method: path === "deal" ? "PUT" : "POST", body }))}
               onTaskDone={(id) => act("Mark done", () => api(`tasks/${id}/done`, { method: "POST" }))}
               onStatus={(status, note) => act(status === detail.status ? "Add note" : "Change status", () =>
                 api(`leads/${detail.id}/status`, { method: "PUT", body: { status, note } }))}
@@ -225,12 +230,13 @@ function Leads() {
 }
 
 function LeadPanel({
-  lead, chat, statuses, assignees, canAssign, canEdit, onStatus, onAssign, onTaskDone, onSelectLead, onSplit,
+  lead, chat, statuses, assignees, canAssign, canEdit, me, onStatus, onAssign, onTaskDone, onSelectLead, onSplit, onChat,
 }: {
   lead: LeadDetail;
   chat: ConversationDetail | null;
   canAssign: boolean;
   canEdit: boolean;
+  me: string;
   onTaskDone: (id: number) => void;
   statuses: { id: LeadStatus; label: string }[];
   assignees: string[];
@@ -238,6 +244,7 @@ function LeadPanel({
   onAssign: (assignee: string | null) => void;
   onSelectLead: (id: number) => void;
   onSplit: (mergeId: number) => void;
+  onChat: ChatAction;
 }) {
   const [status, setStatus] = useState<LeadStatus>(lead.status);
   const [note, setNote] = useState("");
@@ -265,6 +272,8 @@ function LeadPanel({
       )}
 
       <h3>Chat</h3>
+      {chat && <ChatControl chat={chat} canEdit={canEdit} me={me} onAct={onChat} />}
+      {chat && <DealEditor key={`${chat.id}:${chat.cart.deal_by}:${chat.cart.total}`} cart={chat.cart} canEdit={canEdit} onAct={onChat} />}
       {chat ? <Transcript chat={chat} />
         : <p className="muted">{lead.conversation_id === null ? "No chat yet." : "Loading..."}</p>}
 
@@ -338,5 +347,157 @@ function LeadPanel({
         </table>
       )}
     </>
+  );
+}
+
+type ChatAction = (label: string, path: "takeover" | "handback" | "messages" | "deal", body?: unknown) => Promise<boolean>;
+
+const at = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString("en-IN", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "later";
+
+/** Who is answering the customer, plus the controls to take over, hand back and reply. */
+function ChatControl({ chat, canEdit, me, onAct }: {
+  chat: ConversationDetail; canEdit: boolean; me: string; onAct: ChatAction;
+}) {
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const a = chat.answering;
+  const staff = a.staff ?? "The salesperson";
+  const mine = a.owner === "staff" && a.staff === me;
+
+  let tone = "";
+  let text: ReactNode;
+  if (a.answering === "agent") {
+    text = <><b>AI agent is handling this chat.</b> Take over to reply yourself.</>;
+  } else if (a.answering === "holding") {
+    tone = " warn";
+    text = <><b>The customer asked for a person.</b> The agent answers questions only and does not move the order on. Take over to reply.</>;
+  } else if (a.answering === "staff") {
+    text = <><b>{mine ? "You are" : `${staff} is`} handling this chat.</b> The agent steps in if nobody replies within 15 minutes, during a meeting or after working hours.</>;
+  } else if (a.reason === "handover_late") {
+    tone = " warn";
+    text = <><b>Nobody took this over in time,</b> so the agent is selling again. The customer still expects a person.</>;
+  } else {
+    tone = " warn";
+    const why = a.reason === "meeting" ? `in a meeting until ${at(a.back)}`
+      : a.reason === "off_hours" ? `outside working hours until ${at(a.back)}`
+      : "has not replied for a while";
+    text = <><b>Agent covering:</b> {mine ? "you are" : `${staff} is`} {why}. The chat goes back to {mine ? "you" : staff} automatically.</>;
+  }
+
+  async function send() {
+    setSending(true);
+    const ok = await onAct("Send", "messages", { body: draft.trim() });
+    setSending(false);
+    if (ok) setDraft("");
+  }
+
+  return (
+    <div className={`notice owner-banner${tone}`}>
+      <p style={{ margin: 0 }}>{text}</p>
+      {canEdit && (
+        <>
+          <div className="row" style={{ marginTop: ".5rem" }}>
+            {!mine && <button onClick={() => void onAct("Take over", "takeover")}>Take over</button>}
+            {a.owner !== "agent" && (
+              <button className="secondary" onClick={() => void onAct("Hand back to agent", "handback")}>Hand back to agent</button>
+            )}
+          </div>
+          <div className="composer">
+            <textarea aria-label="Reply to the customer" rows={2} maxLength={1000} value={draft}
+              placeholder={mine ? "Reply on WhatsApp..." : "Reply on WhatsApp (sending takes over the chat)..."}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && draft.trim()) void send(); }} />
+            <button disabled={!draft.trim() || sending} onClick={() => void send()}>{sending ? "Sending..." : "Send"}</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+type DealRow = { product_id: string; variant_id: string; quantity: number };
+
+/** The open cart, and the terms the salesperson agreed. The agent quotes and confirms only these. */
+function DealEditor({ cart, canEdit, onAct }: { cart: Cart; canEdit: boolean; onAct: ChatAction }) {
+  const [editing, setEditing] = useState(false);
+  const [items, setItems] = useState<CatalogueItem[]>([]);
+  const [rows, setRows] = useState<DealRow[]>(cart.lines.map(({ product_id, variant_id, quantity }) => ({ product_id, variant_id, quantity })));
+  const [pct, setPct] = useState(cart.discount_pct);
+  const [note, setNote] = useState(cart.deal_note ?? "");
+
+  useEffect(() => {
+    if (editing && items.length === 0) api<CatalogueItem[]>("catalogue").then(setItems).catch(() => setItems([]));
+  }, [editing, items.length]);
+
+  const price = (r: DealRow) => items.find((p) => p.id === r.product_id)?.variants.find((v) => v.id === r.variant_id)?.price ?? 0;
+  const subtotal = rows.reduce((sum, r) => sum + price(r) * r.quantity, 0);
+  const off = Math.floor((subtotal * pct) / 100);
+  const update = (i: number, change: Partial<DealRow>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  const valid = rows.length > 0 && rows.every((r) => r.product_id && r.variant_id && r.quantity >= 1) && pct >= 0 && pct <= 50;
+
+  async function save() {
+    const ok = await onAct("Record deal", "deal", { lines: rows, discount_pct: pct, note: note.trim() || null });
+    if (ok) setEditing(false);
+  }
+
+  return (
+    <div className="deal">
+      <div className="row between">
+        <b>{cart.deal_by ? `Deal agreed by ${cart.deal_by}` : "Cart"}</b>
+        {canEdit && !editing && <button className="secondary" onClick={() => setEditing(true)}>{cart.deal_by ? "Change deal" : "Record deal"}</button>}
+      </div>
+      {!editing && (cart.lines.length === 0 ? <p className="muted">Nothing in the cart yet.</p> : (
+        <>
+          <ul className="deal-lines">
+            {cart.lines.map((l) => <li key={`${l.product_id}:${l.variant_id}`}>{l.quantity} x {l.name} ({l.variant_label}) <span className="muted">{money(l.amount)}</span></li>)}
+          </ul>
+          <p className="muted" style={{ margin: 0 }}>
+            Subtotal {money(cart.subtotal)}
+            {cart.discount > 0 && <> · Discount {cart.discount_pct}% −{money(cart.discount)}</>}
+            {" "}· Delivery {cart.shipping ? money(cart.shipping) : "free"} · <b>Total {money(cart.total)}</b>
+          </p>
+          {cart.deal_note && <p className="muted" style={{ margin: 0 }}>Note: {cart.deal_note}</p>}
+          {cart.deal_by && <p className="muted" style={{ margin: 0 }}>The agent quotes only these terms and sends any change back to {cart.deal_by}.</p>}
+        </>
+      ))}
+      {editing && (
+        <>
+          {rows.map((r, i) => {
+            const product = items.find((p) => p.id === r.product_id);
+            return (
+              <div key={i} className="row deal-row">
+                <select aria-label="Product" value={r.product_id}
+                  onChange={(e) => update(i, { product_id: e.target.value, variant_id: items.find((p) => p.id === e.target.value)?.variants[0]?.id ?? "" })}>
+                  <option value="">Product...</option>
+                  {items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+                <select aria-label="Size" value={r.variant_id} onChange={(e) => update(i, { variant_id: e.target.value })}>
+                  {(product?.variants ?? []).map((v) => <option key={v.id} value={v.id}>{v.label} · {money(v.price)}</option>)}
+                </select>
+                <input aria-label="Quantity" type="number" min={1} max={10000} value={r.quantity}
+                  onChange={(e) => update(i, { quantity: Number(e.target.value) })} style={{ width: "5rem" }} />
+                <button className="secondary" aria-label="Remove item" onClick={() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
+              </div>
+            );
+          })}
+          <div className="row deal-row">
+            <button className="secondary" onClick={() => setRows([...rows, { product_id: "", variant_id: "", quantity: 1 }])}>+ Add item</button>
+            <label className="field">Discount %
+              <input type="number" min={0} max={50} value={pct} onChange={(e) => setPct(Number(e.target.value))} style={{ width: "5rem" }} />
+            </label>
+            <input aria-label="Deal note" placeholder="Note (optional)" maxLength={300} value={note}
+              onChange={(e) => setNote(e.target.value)} style={{ flex: 1 }} />
+          </div>
+          <p className="muted" style={{ margin: 0 }}>
+            Subtotal {money(subtotal)}{off > 0 && <> · Discount −{money(off)}</>} · <b>{money(subtotal - off)}</b> before delivery
+          </p>
+          <div className="row">
+            <button disabled={!valid} onClick={() => void save()}>Save deal</button>
+            <button className="secondary" onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }

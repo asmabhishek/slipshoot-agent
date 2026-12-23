@@ -46,7 +46,7 @@ def test_a_new_database_gets_every_module_at_its_latest_version(tmp_path: Path) 
     assert columns(db, "lead").count("phone") == 1
     assert db.migrate(MODULES) == []  # running it again changes nothing
     status = {r["module"]: (r["database"], r["code"]) for r in db.migration_status(MODULES)}
-    assert status["conversation_flow"] == (2, 2) and status["audit"] == (1, 1)
+    assert status["conversation_flow"] == (3, 3) and status["audit"] == (1, 1)
 
 
 def test_lead_v3_backfills_customers_and_allows_multiple_leads_per_phone(

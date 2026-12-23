@@ -30,7 +30,7 @@ from salesagent.api import health, local, webhooks
 from salesagent.config import Settings, get_settings
 from salesagent.contact_policy import ContactRules, PolicyEngine, TemplateRegistry
 from salesagent.container import Container
-from salesagent.conversation_flow import ConversationFlow, FollowupConfig
+from salesagent.conversation_flow import ConversationFlow, FollowupConfig, HandoverConfig
 from salesagent.dispatcher import ChannelAdapter, Dispatcher
 from salesagent.ingestion import WHATSAPP_JOB
 from salesagent.knowledge import Catalogue, ProfileStore
@@ -55,7 +55,7 @@ MODULES = [
     ModuleSchema("ingestion", ingestion.SCHEMA),
     ModuleSchema("scheduler", scheduler.SCHEMA),
     ModuleSchema("lead_core", lead_core.SCHEMA, tuple(lead_core.MIGRATIONS)),
-    ModuleSchema("orders", orders.SCHEMA),
+    ModuleSchema("orders", orders.SCHEMA, tuple(orders.MIGRATIONS)),
     ModuleSchema("contact_policy", contact_policy.SCHEMA),
     ModuleSchema("handover_tasks", handover_tasks.SCHEMA, tuple(handover_tasks.MIGRATIONS)),
     ModuleSchema("agent_runtime", agent_runtime.SCHEMA),
@@ -128,6 +128,11 @@ def create_app(
             timedelta(minutes=settings.followup_max_late_minutes),
         ),
         clock,
+        HandoverConfig(
+            timedelta(minutes=settings.handover_wait_minutes),
+            timedelta(minutes=settings.staff_idle_minutes),
+            settings.default_timezone,
+        ),
     )
     foundry_client: httpx.Client | None = None
     if foundry_agents is None and settings.foundry_project_endpoint:

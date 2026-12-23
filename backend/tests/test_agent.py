@@ -7,11 +7,12 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from salesagent import lead_core, orders
-from salesagent.agent_runtime import AgentReply, AgentRuntime
+from salesagent.agent_runtime import AgentReply, AgentRuntime, Cover
 from salesagent.agent_runtime.replies import Replies
 from salesagent.config import Settings
 from salesagent.knowledge import BusinessProfile, Catalogue, ProfileError, ProfileStore
@@ -32,11 +33,12 @@ def _chat_with(agent: AgentRuntime, tmp_path: Path) -> Chat:
     with db.transaction() as conn:
         lead, _ = lead_core.upsert_whatsapp_lead(conn, "919800000001", "Test", None)
 
-    def send(text: str | None) -> AgentReply:
+    def send(text: str | None, **extra: Any) -> AgentReply:
         with db.transaction() as conn:
-            return agent.handle(conn, conversation_id=1, lead_id=lead.id, text=text)
+            return agent.handle(conn, conversation_id=1, lead_id=lead.id, text=text, **extra)
 
     send.db = db  # type: ignore[attr-defined]
+    send.lead_id = lead.id  # type: ignore[attr-defined]
     return send
 
 
@@ -196,6 +198,120 @@ def test_yes_does_not_confirm_before_details_and_summary(chat: Chat) -> None:
     chat("2 cushions 40x40")
     reply = chat("yes")
     assert reply.step == "collecting_name" and not confirmed(chat)
+
+
+def test_a_question_is_not_taken_as_the_customer_name(chat: Chat) -> None:
+    chat("2 cushions 40x40")
+    assert chat("Any update?").step == "collecting_name"
+    assert chat("Meera Nair").step == "collecting_address"
+
+
+RIYA = Cover("Riya")
+
+
+def _riya_wrote(chat: Chat, body: str) -> None:
+    """A message Riya sent the customer from the portal."""
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        conn.execute(
+            "INSERT OR IGNORE INTO conversation (id, lead_id, channel, created_at) "
+            "VALUES (1, ?, 'whatsapp', ?)",
+            (chat.lead_id, datetime.now(UTC).isoformat()),  # type: ignore[attr-defined]
+        )
+        conn.execute(
+            "INSERT INTO message (conversation_id, direction, body, status, purpose, author, "
+            "created_at) VALUES (1, 'out', ?, 'delivered', 'staff', 'Riya', ?)",
+            (body, datetime.now(UTC).isoformat()),
+        )
+
+
+def test_covering_the_agent_completes_an_ordinary_order(chat: Chat) -> None:
+    chat("2 cushions 40x40")
+    asked = chat("What is your return policy?", cover=RIYA)
+    assert "name" not in asked.text  # answers what was asked, no sales push
+    assert "address" in chat("Meera Nair", cover=RIYA).text
+    ready = chat("3 Hill St, Goa 403001", cover=RIYA)
+    assert "YES" in ready.text and "will confirm this order" not in ready.text
+    assert "confirmed" in chat("yes", cover=RIYA).text and len(confirmed(chat)) == 1
+
+
+def test_covering_a_negotiated_order_waits_for_the_salesperson_to_confirm(chat: Chat) -> None:
+    chat("Hi")
+    deal = orders.Line("DEC-CUSH-01", "50x50", "Cushion", "50 x 50 cm", 999, 25)
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        orders.set_deal(conn, chat.lead_id, (deal,), 15, "Riya")  # type: ignore[attr-defined]
+    assert "name" in chat("confirm", cover=RIYA).text
+    chat("Meera Nair", cover=RIYA)
+    ready = chat("3 Hill St, Goa 403001", cover=RIYA)
+    assert "Riya will confirm this order with you here" in ready.text
+    assert "YES" not in ready.text
+    told = chat("yes", cover=RIYA)
+    assert "I've told Riya" in told.text and told.handover_reason and not told.wants_person
+    assert not confirmed(chat)
+    assert "confirmed" in chat("yes").text  # Riya handed back: the agent may finish
+
+
+def test_the_agent_repeats_a_discount_the_salesperson_offered_in_chat(chat: Chat) -> None:
+    chat("2 cushions 40x40")
+    _riya_wrote(chat, "Since it's for a wedding, I can do 10% off on these two.")
+    reply = chat("What discount can I get?", cover=RIYA)
+    assert "Riya wrote to you earlier: \"Since it's for a wedding, I can do 10% off" in reply.text
+    assert "confirm the final amount" in reply.text and "₹" not in reply.text
+    assert reply.handover_reason and "Record the deal" in reply.handover_reason
+    chat("Meera Nair")
+    ready = chat("3 Hill St, Goa 403001")  # even with the chat back, it is not the agent's price
+    assert "Riya wrote to you earlier" in ready.text and "reply YES" not in ready.text
+    told = chat("yes")
+    assert "I've told Riya" in told.text and "only in chat" in (told.handover_reason or "")
+    assert not confirmed(chat)
+
+
+def test_a_discount_offered_for_an_earlier_order_is_not_repeated(chat: Chat) -> None:
+    chat("1 vase 20cm")
+    _riya_wrote(chat, "OK, 10% off on this one.")
+    assert "Riya wrote" in chat("What discount do I get?").text
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        draft = orders.get_draft(conn, chat.lead_id)  # type: ignore[attr-defined]
+        assert draft is not None
+        orders.confirm(conn, draft.id, "Meera Nair", "3 Hill St, Goa", "403001", 1500, 99)
+    reply = chat("What discount do I get on another vase?")
+    assert "Riya wrote" not in reply.text
+
+
+def test_a_question_without_an_approved_answer_is_noted_for_the_salesperson(chat: Chat) -> None:
+    chat("Hi")
+    reply = chat("Can you do gift wrapping for my sister's wedding?", cover=RIYA)
+    assert "noted this for Riya" in reply.text and "didn't quite get" not in reply.text
+    assert reply.handover_reason == (
+        "Customer asked: Can you do gift wrapping for my sister's wedding?"
+    )
+
+
+def test_more_than_the_agent_may_sell_goes_to_a_person(chat: Chat) -> None:
+    reply = chat("25 cushions 50x50")
+    assert "bulk order" in reply.text and reply.wants_person
+    assert reply.handover_reason == (
+        "Bulk order request: 25 x Jaipur Block-Print Cushion Cover Set (2 pcs) (50 x 50 cm)"
+    )
+    assert "Total" not in chat("show my cart").text  # nothing was added
+
+
+def test_the_agent_quotes_and_confirms_only_the_deal_the_salesperson_recorded(chat: Chat) -> None:
+    chat("Hi")
+    deal = orders.Line("DEC-CUSH-01", "50x50", "Cushion", "50 x 50 cm", 999, 25)
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        orders.set_deal(conn, chat.lead_id, (deal,), 15, "Riya")  # type: ignore[attr-defined]
+    terms = chat("What discount did you give me?").text
+    assert "Here is what Riya agreed with you" in terms
+    assert "Discount agreed with Riya (15%): -₹3,746" in terms and "Total: ₹21,229" in terms
+    locked = chat("add 1 vase 20cm")
+    assert "agreed with you, so I can't change it" in locked.text and locked.wants_person
+    chat("My name is Riya")  # our salesperson's name, not the customer's
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        assert lead_core.get_lead(conn, chat.lead_id).name != "Riya"  # type: ignore[attr-defined]
+    for line in ("My name is Meera Nair", "3 Hill St, Goa 403001"):
+        chat(line)
+    assert "Total ₹21,229" in chat("yes").text
+    assert confirmed(chat)[0]["total"] == 21229 and confirmed(chat)[0]["discount"] == 3746
 
 
 def test_changing_the_cart_after_the_summary_requires_a_fresh_yes(chat: Chat) -> None:

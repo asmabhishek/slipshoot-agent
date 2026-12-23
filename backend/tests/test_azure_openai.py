@@ -83,6 +83,7 @@ def test_text_request_follows_the_v1_chat_completions_contract() -> None:
         "customer_message": "mujhe 2 vase chahiye",
         "expecting": None,
         "previous_language": None,
+        "recent_conversation": [],
     }
     assert (result.intent, result.language, result.quantity) == ("add_item", "hinglish", 2)
 
@@ -121,6 +122,7 @@ def test_plain_yes_no_and_bare_numbers_never_reach_the_model() -> None:
     gw = gateway(handler)
     assert gw.understand(UnderstandRequest("yes please")).intent == "confirm"
     assert gw.understand(UnderstandRequest("haan kar do")).intent == "confirm"
+    assert gw.understand(UnderstandRequest("Yes please confirm my order")).intent == "confirm"
     assert gw.understand(UnderstandRequest("no")).intent == "decline"
     assert gw.understand(UnderstandRequest("2")).bare_number == 2
     pin = gw.understand(UnderstandRequest("411001", expecting="address"))

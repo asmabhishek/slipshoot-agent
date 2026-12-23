@@ -44,7 +44,7 @@ _CONFIRM = {
     "yes", "y", "yeah", "yep", "yup", "ok", "okay", "confirm", "confirmed", "sure", "haan", "han",
     "ha", "haanji", "ji", "theek", "thik", "हाँ", "हां", "जी", "ठीक", "कन्फर्म", "kar", "karo",
     "kardo", "do", "dedo", "place", "order", "it", "please", "pls", "hai", "bilkul", "done", "go",
-    "ahead", "सही", "कर", "दो", "है", "बिल्कुल",
+    "ahead", "सही", "कर", "दो", "है", "बिल्कुल", "my", "the", "this", "now", "mera",
 }  # fmt: skip
 _CONFIRM_STRONG = {
     "yes", "y", "yeah", "yep", "yup", "ok", "okay", "confirm", "confirmed", "sure", "haan", "han",
@@ -185,7 +185,7 @@ class FakeLlmGateway:
         if _has(lowered, _CHANGE) and any(word in words for word in _FIELD_WORDS):
             field = next(_FIELD_WORDS[word] for word in words if word in _FIELD_WORDS)
             return result("change_details", field=field)
-        if _has(lowered, _CART):
+        if _has(lowered, _CART) and not is_plain_confirmation(text):
             return result("view_cart")
 
         word_set = set(words)

@@ -31,6 +31,7 @@ Intent = Literal[
 ]
 Topic = Literal["delivery", "returns", "payment"]
 Field = Literal["name", "address"]
+Speaker = Literal["customer", "agent", "salesperson"]
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,9 @@ class UnderstandRequest:
     text: str
     expecting: Field | None = None
     previous_language: Language | None = None
+    # The turns just before this message, oldest first, so a reply such as "yes, 25 of those" or
+    # "the one Riya suggested" can be read in context. Only the new message is classified.
+    history: tuple[tuple[Speaker, str], ...] = ()
 
 
 @dataclass(frozen=True)

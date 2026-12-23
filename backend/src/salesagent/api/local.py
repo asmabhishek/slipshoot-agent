@@ -29,11 +29,13 @@ from salesagent import (
     outbox_queue,
     scheduler,
 )
+from salesagent.agent_runtime import cart_changed_by_staff
 from salesagent.api.local_users import USERS, LocalUser, current_user, require
 from salesagent.config import LOOPBACK_HOSTS
 from salesagent.contact_policy import list_switches, set_switch
 from salesagent.container import Container
 from salesagent.conversation_flow import (
+    DeliveryRetry,
     LeadFilter,
     VoiceUnavailable,
     can_see_lead,
@@ -41,6 +43,7 @@ from salesagent.conversation_flow import (
     lead_detail,
     list_conversations,
     list_leads,
+    ownership_status,
     workday,
 )
 from salesagent.conversation_flow.reporting import Period, team_overview
@@ -162,7 +165,178 @@ def conversation(conversation_id: int, request: Request, user: AnyUser) -> dict[
             detail = None  # the same answer as for one that does not exist
     if detail is None:
         raise HTTPException(status_code=404, detail="No such conversation")
+    with _container(request).db.transaction() as conn:
+        detail["answering"] = ownership_status(
+            conn, conversation_id, _container(request).flow.handover, _container(request).clock()
+        )
+        detail["cart"] = _cart_view(conn, detail["lead_id"], _container(request))
     return detail
+
+
+def _cart_view(conn: sqlite3.Connection, lead_id: int, container: Container) -> dict[str, Any]:
+    """The open cart and any deal on it, as the salesperson sees it."""
+    draft = orders.get_draft(conn, lead_id)
+    if draft is None:
+        return {"lines": [], "discount_pct": 0, "deal_by": None, "deal_note": None,
+                "subtotal": 0, "discount": 0, "shipping": 0, "total": 0}  # fmt: skip
+    shipping = container.catalogue.shipping
+    amounts = orders.order_totals(draft, shipping.free_above, shipping.fee)
+    return {
+        "lines": [{**vars(line), "amount": line.amount} for line in draft.lines],
+        "discount_pct": draft.discount_pct,
+        "deal_by": draft.deal_by,
+        "deal_note": draft.deal_note,
+        **vars(amounts),
+    }
+
+
+@router.get("/catalogue")
+def catalogue_items(request: Request, user: AnyUser) -> list[dict[str, Any]]:
+    """Products and sizes, for recording a deal."""
+    return [
+        {
+            "id": p.id,
+            "name": p.name,
+            "variants": [{"id": v.id, "label": v.label, "price": v.price} for v in p.variants],
+        }
+        for p in _container(request).catalogue.products
+    ]
+
+
+class DealLine(BaseModel):
+    product_id: str = Field(min_length=1, max_length=80)
+    variant_id: str = Field(min_length=1, max_length=80)
+    quantity: int = Field(ge=1, le=10_000)
+
+
+class Deal(BaseModel):
+    lines: list[DealLine] = Field(min_length=1, max_length=20)
+    discount_pct: int = Field(ge=0, le=orders.MAX_DISCOUNT_PCT)
+    note: str | None = Field(default=None, max_length=300)
+
+
+@router.put("/conversations/{conversation_id}/deal")
+def record_deal(
+    conversation_id: int, body: Deal, request: Request, user: AnyUser
+) -> dict[str, Any]:
+    """What the salesperson agreed with the customer. The agent quotes and confirms only this."""
+    container = _container(request)
+    catalogue = container.catalogue
+    lines: list[orders.Line] = []
+    for item in body.lines:
+        product = catalogue.get(item.product_id)
+        variant = product.variant(item.variant_id) if product else None
+        if product is None or variant is None:
+            raise HTTPException(status_code=422, detail=f"Unknown item {item.product_id}")
+        lines.append(orders.Line(product.id, variant.id, product.name, variant.label,
+                                 variant.price, item.quantity))  # fmt: skip
+    with container.db.transaction() as conn:
+        lead_id = _conversation_lead(conn, conversation_id, user)
+        order = orders.set_deal(conn, lead_id, tuple(lines), body.discount_pct, user.name,
+                                body.note or None)  # fmt: skip
+        cart_changed_by_staff(conn, conversation_id)
+        summary = ", ".join(f"{line.quantity} x {line.name} ({line.variant_label})"
+                            for line in order.lines)  # fmt: skip
+        audit.record(conn, user.name, "order.deal", f"lead:{lead_id}",
+                     f"{summary} at {body.discount_pct}% off")  # fmt: skip
+    return conversation(conversation_id, request, user)
+
+
+def _conversation_lead(conn: sqlite3.Connection, conversation_id: int, user: LocalUser) -> int:
+    """The lead behind a chat this user may act on; 404 if they cannot see it."""
+    detail = conversation_detail(conn, conversation_id)
+    if detail is None or not can_see_lead(conn, detail["lead_id"], user.scope):
+        raise HTTPException(status_code=404, detail="No such conversation")
+    _own_lead(conn, detail["lead_id"], user)
+    return int(detail["lead_id"])
+
+
+@router.post("/conversations/{conversation_id}/takeover")
+def take_over(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
+    """This person answers the customer from now on. The agent covers when they are away."""
+    container = _container(request)
+    with container.db.transaction() as conn:
+        _conversation_lead(conn, conversation_id, user)
+    container.flow.take_over(conversation_id, user.name, user.name)
+    return conversation(conversation_id, request, user)
+
+
+@router.post("/conversations/{conversation_id}/handback")
+def hand_back(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
+    container = _container(request)
+    with container.db.transaction() as conn:
+        _conversation_lead(conn, conversation_id, user)
+        owner = conn.execute(
+            "SELECT owner, owner_staff FROM conversation WHERE id = ?", (conversation_id,)
+        ).fetchone()
+    if user.scope is not None and owner["owner"] == "staff" and owner["owner_staff"] != user.name:
+        raise HTTPException(status_code=403, detail=f"{owner['owner_staff']} is handling this chat")
+    will_answer = container.flow.hand_back(conversation_id, user.name)
+    return {**conversation(conversation_id, request, user), "agent_will_answer": will_answer}
+
+
+class StaffMessage(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/conversations/{conversation_id}/messages")
+def send_message(
+    conversation_id: int, body: StaffMessage, request: Request, user: AnyUser
+) -> dict[str, Any]:
+    """A person writes to the customer on the same chat. Writing takes the chat over."""
+    container = _container(request)
+    with container.db.transaction() as conn:
+        _conversation_lead(conn, conversation_id, user)
+    try:
+        outcome = container.flow.staff_send(conversation_id, user.name, body.body, user.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DeliveryRetry as exc:
+        raise HTTPException(status_code=503, detail="WhatsApp is unavailable, try again") from exc
+    return {**conversation(conversation_id, request, user), "outcome": outcome}
+
+
+class HoursChange(BaseModel):
+    days: list[str] = Field(min_length=1, max_length=7)
+    start: str
+    end: str
+
+
+class PresenceChange(BaseModel):
+    hours: HoursChange | None = None
+    # Minutes from now; 0 ends a meeting. Omit to leave the meeting as it is.
+    meeting_minutes: int | None = Field(default=None, ge=0, le=480)
+
+
+@router.get("/me/presence")
+def my_presence(request: Request, user: AnyUser) -> dict[str, object]:
+    container = _container(request)
+    with container.db.transaction() as conn:
+        presence = handover_tasks.get_presence(conn, user.name, container.settings.default_timezone)
+    return presence.view(container.clock())
+
+
+@router.put("/me/presence")
+def change_presence(body: PresenceChange, request: Request, user: AnyUser) -> dict[str, object]:
+    """Working hours and meetings decide when the agent covers this person's chats."""
+    container = _container(request)
+    now, tz = container.clock(), container.settings.default_timezone
+    try:
+        with container.db.transaction() as conn:
+            if body.hours is not None:
+                handover_tasks.set_hours(
+                    conn, user.name, body.hours.days, body.hours.start, body.hours.end, tz, now
+                )
+            if body.meeting_minutes is not None:
+                minutes = body.meeting_minutes
+                until = now + timedelta(minutes=minutes) if minutes else None
+                handover_tasks.set_meeting(conn, user.name, until, tz, now)
+            presence = handover_tasks.get_presence(conn, user.name, tz)
+            audit.record(conn, user.name, "presence.change", f"staff:{user.name}",
+                         body.model_dump_json(exclude_none=True))  # fmt: skip
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return presence.view(now)
 
 
 @router.get("/orders")

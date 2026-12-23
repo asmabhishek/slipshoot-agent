@@ -21,6 +21,8 @@ from salesagent.conversation_flow.leads import (
     lead_detail,
     list_leads,
 )
+from salesagent.conversation_flow.ownership import HandoverConfig
+from salesagent.conversation_flow.ownership import status as ownership_status
 from salesagent.conversation_flow.workday import workday
 
 __all__ = [
@@ -30,6 +32,7 @@ __all__ = [
     "ConversationFlow",
     "DeliveryRetry",
     "FollowupConfig",
+    "HandoverConfig",
     "LeadFilter",
     "VoiceTurnResult",
     "VoiceUnavailable",
@@ -38,5 +41,6 @@ __all__ = [
     "lead_detail",
     "list_conversations",
     "list_leads",
+    "ownership_status",
     "workday",
 ]

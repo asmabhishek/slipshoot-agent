@@ -12,7 +12,8 @@ export type Conversation = {
 
 export type Message = {
   direction: "in" | "out";
-  purpose: "reply" | "followup";
+  purpose: "reply" | "followup" | "staff";
+  author: string | null;
   body: string;
   status: string;
   error: string | null;
@@ -28,9 +29,57 @@ export type ConsentEvent = {
   at: string;
 };
 
+/** Who answers the customer right now. The agent covers a salesperson who is away or silent. */
+export type Answering = {
+  owner: "agent" | "pending" | "staff";
+  staff: string | null;
+  since: string | null;
+  answering: "agent" | "holding" | "staff" | "covering";
+  reason: "meeting" | "off_hours" | "idle" | "handover_late" | null;
+  back: string | null;
+};
+
 export type ConversationDetail = Omit<Conversation, "messages" | "last_message" | "last_status" | "last_at"> & {
+  lead_id: number;
+  owner: Answering["owner"];
+  owner_staff: string | null;
+  owner_since: string | null;
+  answering: Answering;
   consent: ConsentEvent[];
   messages: Message[];
+  cart: Cart;
+};
+
+export type CartLine = {
+  product_id: string; variant_id: string; name: string; variant_label: string;
+  unit_price: number; quantity: number; amount: number;
+};
+
+/** The open cart; deal_by is set when a salesperson recorded agreed terms. */
+export type Cart = {
+  lines: CartLine[];
+  discount_pct: number;
+  deal_by: string | null;
+  deal_note: string | null;
+  subtotal: number;
+  discount: number;
+  shipping: number;
+  total: number;
+};
+
+export type CatalogueItem = { id: string; name: string; variants: { id: string; label: string; price: number }[] };
+
+/** A person's working hours and meeting; the agent covers their chats outside them. */
+export type Presence = {
+  staff: string;
+  days: string[];
+  start: string;
+  end: string;
+  timezone: string;
+  meeting_until: string | null;
+  available: boolean;
+  reason: "meeting" | "off_hours" | null;
+  until: string | null;
 };
 
 export type OrderLine = {
@@ -291,6 +340,8 @@ export type WorkLead = {
   last_message: string;
   inquiry: string;
   last_direction: "in" | "out" | null;
+  owner: Answering["owner"];
+  owner_staff: string | null;
   is_new: boolean;
   need: Need | null;
 };
@@ -300,6 +351,7 @@ export type Activity = {
   lead: WorkLead;
   customer_messages: number;
   agent_replies: number;
+  staff_replies: number;
   reminders: number;
   status_from: string | null;
   status_to: string | null;
@@ -319,7 +371,7 @@ export type Workday = {
   approaching_total: number;
   activity: Activity[];
   totals: Record<
-    "leads" | "new_customers" | "customer_messages" | "agent_replies" | "reminders" | "orders" | "order_value", number
+    "leads" | "new_customers" | "customer_messages" | "agent_replies" | "staff_replies" | "reminders" | "orders" | "order_value", number
   >;
   open_leads: number;
   personal?: {

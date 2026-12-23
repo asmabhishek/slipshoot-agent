@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from salesagent.knowledge import BusinessProfile, Catalogue, Product, Variant
 from salesagent.llm_gateway import Field, Language, Topic
-from salesagent.orders import Line, Order, Totals, totals
+from salesagent.orders import Line, Order, Totals, order_totals
 
 
 def inr(amount: int) -> str:
@@ -213,7 +213,7 @@ class Replies:
 
     def _shipping_totals(self, order: Order) -> Totals:
         shipping = self._c.shipping
-        return totals(order.lines, shipping.free_above, shipping.fee)
+        return order_totals(order, shipping.free_above, shipping.fee)
 
     def summary(self, order: Order, name: str | None, address: str | None, pincode: str | None,
                 lang: Language) -> str:  # fmt: skip
@@ -224,11 +224,20 @@ class Replies:
         )
         free = _pick(lang, "Free", "मुफ़्त", "Free")
         delivery = free if t.shipping == 0 else inr(t.shipping)
+        discount = ""
+        if t.discount:
+            who, pct = order.deal_by or "", order.discount_pct
+            discount = "\n" + _pick(
+                lang,
+                f"Discount agreed with {who} ({pct}%): -{inr(t.discount)}",
+                f"{who} के साथ तय छूट ({pct}%): -{inr(t.discount)}",
+                f"{who} ke saath tay discount ({pct}%): -{inr(t.discount)}",
+            )
         labels = _pick(
             lang,
-            f"Subtotal: {inr(t.subtotal)}\nDelivery: {delivery}\nTotal: {inr(t.total)} (pay on delivery)",
-            f"सबटोटल: {inr(t.subtotal)}\nडिलीवरी: {delivery}\nकुल: {inr(t.total)} (डिलीवरी पर भुगतान)",
-            f"Subtotal: {inr(t.subtotal)}\nDelivery: {delivery}\nTotal: {inr(t.total)} (delivery par payment)",
+            f"Subtotal: {inr(t.subtotal)}{discount}\nDelivery: {delivery}\nTotal: {inr(t.total)} (pay on delivery)",
+            f"सबटोटल: {inr(t.subtotal)}{discount}\nडिलीवरी: {delivery}\nकुल: {inr(t.total)} (डिलीवरी पर भुगतान)",
+            f"Subtotal: {inr(t.subtotal)}{discount}\nDelivery: {delivery}\nTotal: {inr(t.total)} (delivery par payment)",
         )
         head = _pick(lang, "Your order:", "आपका ऑर्डर:", "Aapka order:")
         text = f"{head}\n{rows}\n{labels}"
@@ -394,6 +403,168 @@ class Replies:
             "आपका स्वागत है! कभी भी संदेश भेजिए।",
             "Aapka swagat hai! Kabhi bhi message kijiye.",
         )
+
+    def hold_note(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "A member of our team will reply here shortly.",
+            "हमारी टीम का एक सदस्य जल्द ही यहाँ जवाब देगा।",
+            "Hamari team ka ek member jald hi yahan reply karega.",
+        )
+
+    def hold_selling(self, lang: Language) -> str:
+        return _pick(
+            lang,
+            "Noted. A member of our team will take this forward with you here shortly. "
+            "Meanwhile I can answer questions about our products, delivery, returns or payment.",
+            "नोट कर लिया। हमारी टीम का एक सदस्य जल्द ही यहाँ आपके साथ इसे आगे बढ़ाएगा। तब तक मैं "
+            "प्रोडक्ट, डिलीवरी, रिटर्न या पेमेंट से जुड़े सवालों के जवाब दे सकता हूँ।",
+            "Note kar liya. Hamari team ka ek member jald hi yahan aapke saath ise aage badhayega. "
+            "Tab tak main products, delivery, returns ya payment ke sawaalon ke jawab de sakta hoon.",
+        )
+
+    def cover(self, reason: str, staff: str, back: str | None, lang: Language) -> str:
+        """Said once when the agent steps in for a salesperson who owns the chat."""
+        me = _pick(
+            lang,
+            "I'm the AI assistant and I'll help you meanwhile. I can see your conversation so far.",
+            "मैं AI असिस्टेंट हूँ और तब तक आपकी मदद करूँगा। मैं अब तक की आपकी बातचीत देख सकता हूँ।",
+            "Main AI assistant hoon aur tab tak aapki madad karunga. Main ab tak ki aapki baatcheet "
+            "dekh sakta hoon.",
+        )
+        if reason == "meeting":
+            first = _pick(
+                lang,
+                f"{staff} from our team is in a meeting right now.",
+                f"हमारी टीम से {staff} अभी एक मीटिंग में हैं।",
+                f"Hamari team se {staff} abhi ek meeting mein hain.",
+            )
+        elif reason == "off_hours":
+            first = _pick(
+                lang,
+                f"{staff} from our team is away until {back}."
+                if back
+                else f"{staff} from our team is away right now.",
+                f"हमारी टीम से {staff} {back} तक उपलब्ध नहीं हैं।"
+                if back
+                else f"हमारी टीम से {staff} अभी उपलब्ध नहीं हैं।",
+                f"Hamari team se {staff} {back} tak available nahi hain."
+                if back
+                else f"Hamari team se {staff} abhi available nahi hain.",
+            )
+        elif reason == "idle":
+            first = _pick(
+                lang,
+                f"Sorry for the wait. {staff} from our team hasn't been able to reply yet.",
+                f"इंतज़ार के लिए माफ़ कीजिए। हमारी टीम से {staff} अभी जवाब नहीं दे पाए हैं।",
+                f"Intezaar ke liye maaf kijiye. Hamari team se {staff} abhi reply nahi kar paaye.",
+            )
+        else:  # nobody picked up a request for a person in time
+            return _pick(
+                lang,
+                "Our team hasn't been able to pick this up yet, so I'll keep helping you here. "
+                "A team member will still follow up.",
+                "हमारी टीम अभी तक इसे नहीं देख पाई है, इसलिए मैं यहाँ आपकी मदद करता रहूँगा। टीम का "
+                "एक सदस्य फिर भी संपर्क करेगा।",
+                "Hamari team abhi tak ise nahi dekh paayi, isliye main yahan aapki madad karta "
+                "rahunga. Team ka ek member phir bhi contact karega.",
+            )
+        return f"{first} {me}"
+
+    @staticmethod
+    def _until(back: str | None, lang: Language) -> str:
+        if not back:
+            return ""
+        return _pick(lang, f" (back at {back})", f" ({back} पर वापस)", f" ({back} par wapas)")
+
+    def defer(self, staff: str | None, back: str | None, lang: Language) -> str:
+        """A question the agent has no approved answer for, while a person is involved."""
+        who = staff or _pick(lang, "our team", "हमारी टीम", "hamari team")
+        when = self._until(back, lang)
+        return _pick(
+            lang,
+            f"I've noted this for {who}{when}, who will confirm it with you here. Meanwhile I can "
+            "help with products, delivery, returns or payment.",
+            f"मैंने इसे {who}{when} के लिए नोट कर लिया है, वे यहीं आपसे इसकी पुष्टि करेंगे। तब तक मैं "
+            "प्रोडक्ट, डिलीवरी, रिटर्न या पेमेंट में मदद कर सकता हूँ।",
+            f"Maine ise {who}{when} ke liye note kar liya hai, woh yahin aapse confirm karenge. Tab "
+            "tak main products, delivery, returns ya payment mein madad kar sakta hoon.",
+        )
+
+    def cover_ready(self, staff: str, back: str | None, lang: Language) -> str:
+        """Instead of asking for YES while covering: the salesperson finishes the sale."""
+        when = self._until(back, lang)
+        return _pick(
+            lang,
+            f"Everything is ready. {staff}{when} will confirm this order with you here.",
+            f"सब तैयार है। {staff}{when} यहीं आपके साथ इस ऑर्डर की पुष्टि करेंगे।",
+            f"Sab ready hai. {staff}{when} yahin aapke saath is order ko confirm karenge.",
+        )
+
+    def cover_confirm(self, staff: str, back: str | None, lang: Language) -> str:
+        when = self._until(back, lang)
+        return _pick(
+            lang,
+            f"Thank you! I've told {staff}{when} that you'd like to go ahead. They will confirm "
+            "the order with you here.",
+            f"धन्यवाद! मैंने {staff}{when} को बता दिया है कि आप ऑर्डर करना चाहते हैं। वे यहीं आपके "
+            "साथ ऑर्डर की पुष्टि करेंगे।",
+            f"Thank you! Maine {staff}{when} ko bata diya hai ki aap order karna chahte hain. Woh "
+            "yahin aapke saath order confirm karenge.",
+        )
+
+    def deal_terms(self, order: Order, lang: Language) -> str:
+        """The deal a salesperson recorded, restated when the customer asks about price."""
+        who = order.deal_by or ""
+        head = _pick(
+            lang,
+            f"Here is what {who} agreed with you:",
+            f"{who} ने आपके साथ यह तय किया है:",
+            f"{who} ne aapke saath yeh tay kiya hai:",
+        )
+        return f"{head}\n{self.summary(order, None, None, None, lang).split(chr(10), 1)[1]}"
+
+    def chat_offer(self, staff: str, quote: str, back: str | None, lang: Language) -> str:
+        """A discount the salesperson wrote in chat but did not record: repeated word for word.
+        The agent works out no price from it; the salesperson confirms the final amount."""
+        when = self._until(back, lang)
+        return _pick(
+            lang,
+            f'{staff} wrote to you earlier: "{quote}"\n{staff}{when} will confirm the final '
+            "amount with you here.",
+            f'{staff} ने आपको पहले लिखा था: "{quote}"\n{staff}{when} यहीं आपके साथ अंतिम राशि की '
+            "पुष्टि करेंगे।",
+            f'{staff} ne aapko pehle likha tha: "{quote}"\n{staff}{when} yahin aapke saath final '
+            "amount confirm karenge.",
+        )
+
+    def deal_locked(self, staff: str, back: str | None, lang: Language) -> str:
+        when = self._until(back, lang)
+        return _pick(
+            lang,
+            f"This order is at the price {staff} agreed with you, so I can't change it myself. "
+            f"I've asked {staff}{when} to update it with you here.",
+            f"यह ऑर्डर {staff} के साथ तय कीमत पर है, इसलिए मैं इसे खुद नहीं बदल सकता। मैंने "
+            f"{staff}{when} से यहीं इसे अपडेट करने को कहा है।",
+            f"Yeh order {staff} ke saath tay price par hai, isliye main ise khud nahi badal sakta. "
+            f"Maine {staff}{when} se yahin ise update karne ko kaha hai.",
+        )
+
+    def bulk(self, quantity: int, what: str, staff: str | None, lang: Language) -> str:
+        who = staff or _pick(lang, "a member of our team", "हमारी टीम के एक सदस्य",
+                             "hamari team ke ek member")  # fmt: skip
+        return _pick(
+            lang,
+            f"{quantity} x {what} is a bulk order, so I've asked {who} to help you with it "
+            "here, including the best price.",
+            f"{quantity} x {what} बल्क ऑर्डर है, इसलिए मैंने {who} से यहीं आपकी मदद करने को कहा "
+            "है, सबसे अच्छी कीमत के साथ।",
+            f"{quantity} x {what} bulk order hai, isliye maine {who} se yahin aapki madad karne ko "
+            "kaha hai, best price ke saath.",
+        )
+
+    def variant_text(self, product: Product, variant: Variant, lang: Language) -> str:
+        return self._variant_text(product, variant, lang)
 
     def fallback(self, lang: Language) -> str:
         return _pick(

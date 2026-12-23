@@ -11,11 +11,13 @@ Owns: agent_state, agent_run, tool_call.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
+from zoneinfo import ZoneInfo
 
 from salesagent import lead_core, orders
 from salesagent.agent_runtime.replies import Replies
@@ -30,18 +32,35 @@ from salesagent.agent_runtime.state import (
 )
 from salesagent.agent_runtime.tools import ToolBox
 from salesagent.knowledge import BusinessProfile, Catalogue, Product
-from salesagent.llm_gateway import Field, Language, LlmGateway, Understanding, UnderstandRequest
+from salesagent.llm_gateway import (
+    Field,
+    Language,
+    LlmGateway,
+    Speaker,
+    Understanding,
+    UnderstandRequest,
+)
 
 __all__ = [
     "CART_STEPS",
     "SCHEMA",
     "AgentReply",
     "AgentRuntime",
+    "Cover",
     "FollowupContent",
+    "cart_changed_by_staff",
     "conversation_step",
 ]
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Cover:
+    """The agent is standing in for the salesperson who owns the chat."""
+
+    staff: str
+    back: datetime | None = None  # when they are expected back, if known
 
 
 def conversation_step(conn: sqlite3.Connection, conversation_id: int) -> str:
@@ -49,9 +68,79 @@ def conversation_step(conn: sqlite3.Connection, conversation_id: int) -> str:
     return load_state(conn, conversation_id).step
 
 
+def cart_changed_by_staff(conn: sqlite3.Connection, conversation_id: int) -> None:
+    """A person changed the cart: a YES must not confirm terms the customer has not seen."""
+    state = load_state(conn, conversation_id)
+    if state.step == "awaiting_confirmation":
+        state.step = "review"
+        save_state(conn, state)
+
+
 _EXPECTING: dict[str, Field] = {"collecting_name": "name", "collecting_address": "address"}
 _SHOPPING_INTENTS = {"add_item", "product_info", "browse", "other", "greeting"}
+# While the customer waits for a person, the agent answers questions but does not move the sale.
+_SELLING_INTENTS = {"add_item", "remove_item", "confirm", "provide_details", "change_details",
+                    "cancel", "decline"}  # fmt: skip
 _MAX_OPTIONS = 6
+# A customer asking about money: with a recorded deal, the agent restates it.
+_PRICE_WORDS = re.compile(
+    r"discount|price|rate|offer|deal|cost|total|amount|kitn[ae]|daam|chhoot|%|₹|\brs\b|"
+    r"छूट|कीमत|दाम|कितन",
+    re.IGNORECASE,
+)
+# A salesperson's chat message that commits to a discount ("15% off on 25 sets").
+_OFFER_WORDS = re.compile(
+    r"\d+(?:\.\d+)?\s*%|discount|chhoot|छूट|(?:₹|\brs\.?)\s*\d[\d,]*\s*(?:off|less|kam)\b",
+    re.IGNORECASE,
+)
+_OFFER_CHARS = 300
+
+
+@dataclass(frozen=True)
+class ChatOffer:
+    """A discount a salesperson wrote in chat for the open order but did not record."""
+
+    staff: str
+    quote: str
+
+
+def chat_offer(conn: sqlite3.Connection, conversation_id: int, lead_id: int) -> ChatOffer | None:
+    """The latest salesperson message offering a discount since the customer's last confirmed
+    order. Older offers belonged to that order."""
+    row = conn.execute(
+        "SELECT MAX(confirmed_at) AS at FROM sales_order WHERE lead_id = ? AND status != 'draft'",
+        (lead_id,),
+    ).fetchone()
+    since = row["at"] if row and row["at"] else ""
+    rows = conn.execute(
+        "SELECT author, body FROM message WHERE conversation_id = ? AND direction = 'out' "
+        "AND purpose = 'staff' AND status NOT IN ('denied', 'failed') AND created_at > ? "
+        "ORDER BY id DESC LIMIT 20",
+        (conversation_id, since),
+    ).fetchall()
+    for r in rows:
+        body = str(r["body"]).strip()
+        if r["author"] and _OFFER_WORDS.search(body):
+            return ChatOffer(str(r["author"]), body[:_OFFER_CHARS])
+    return None
+
+
+def _person_name(name: str | None) -> str | None:
+    """The name only if it could be one: a question or a sentence ("Good morning! Any update?")
+    is not, even when the model was told a name was expected."""
+    if not name:
+        return None
+    cleaned = name.strip().rstrip(".")
+    if (
+        "?" in cleaned
+        or "!" in cleaned
+        or any(c.isdigit() for c in cleaned)
+        or len(cleaned.split()) > 5
+    ):
+        return None
+    return cleaned or None
+
+
 # Steps where an order is open but unfinished: the cart is worth a reminder.
 CART_STEPS = ("collecting_name", "collecting_address", "awaiting_confirmation", "review")
 
@@ -74,6 +163,8 @@ class AgentReply:
     language: Language = "en"
     consent_change: Literal["opt_out", "opt_in"] | None = None
     order_confirmed: bool = False
+    # The customer asked for a person (as opposed to a handover the business rules started).
+    wants_person: bool = False
 
 
 @dataclass
@@ -91,10 +182,16 @@ class _Turn:
     profile: BusinessProfile
     is_open: bool = True
     introduce: bool = False
+    hold: bool = False
+    cover: Cover | None = None
+    back: str | None = None  # cover.back as the customer reads it ("tomorrow 10:00")
+    offer: ChatOffer | None = None
+    cart_changed: bool = False
     parts: list[str] = field(default_factory=list)
     handover: str | None = None
     consent_change: Literal["opt_out", "opt_in"] | None = None
     order_confirmed: bool = False
+    wants_person: bool = False
 
     def say(self, text: str) -> None:
         self.parts.append(text)
@@ -119,11 +216,43 @@ class AgentRuntime:
         return profile, Replies(self._catalogue, profile, channel)
 
     def request_for(
-        self, conn: sqlite3.Connection, conversation_id: int, text: str
+        self,
+        conn: sqlite3.Connection,
+        conversation_id: int,
+        text: str,
+        history: tuple[tuple[Speaker, str], ...] = (),
     ) -> UnderstandRequest:
-        """What the model needs to read this message: the text, plus what we last asked for."""
+        """What the model needs to read this message: the text, what we last asked for, and the
+        turns just before it."""
         state = load_state(conn, conversation_id)
-        return UnderstandRequest(text, _EXPECTING.get(state.step), state.language)
+        expecting = _EXPECTING.get(state.step)
+        # A salesperson spoke after the agent last asked: that question is stale, so the next
+        # message must not be taken as the answer (e.g. "Good morning, any update?" as a name).
+        last_out = next((who for who, _ in reversed(history) if who != "customer"), None)
+        if last_out == "salesperson":
+            expecting = None
+        return UnderstandRequest(text, expecting, state.language, history)
+
+    def cover_notice(
+        self, reason: str, staff: str, back: datetime | None, lang: Language, channel: str
+    ) -> str:
+        """What the agent says when it steps in for a salesperson, in the customer's language."""
+        profile, replies = self._replies_for(channel)
+        return replies.cover(reason, staff, self._when(back, profile), lang)
+
+    def _when(self, back: datetime | None, profile: BusinessProfile) -> str | None:
+        if back is None:
+            return None
+        local = back.astimezone(ZoneInfo(profile.hours.timezone))
+        today = self._clock().astimezone(local.tzinfo).date()
+        day = (
+            ""
+            if local.date() == today
+            else "tomorrow "
+            if (local.date() - today).days == 1
+            else f"{local:%a} "
+        )
+        return f"{day}{local:%H:%M}"
 
     def interpret(self, request: UnderstandRequest) -> Understanding:
         """Calls the model. Slow for a network model, so callers do it outside a transaction."""
@@ -166,11 +295,16 @@ class AgentRuntime:
         understanding: Understanding | None = None,
         introduced: bool | None = None,
         channel: str = "whatsapp",
+        hold: bool = False,
+        cover: Cover | None = None,
     ) -> AgentReply:
         """Runs one customer turn. ``text`` is None for non-text messages.
 
         ``introduced`` says whether the customer has actually received a reply from us. The caller
         knows (it owns message delivery); if omitted, a conversation past its first turn counts.
+        ``hold`` means the customer is waiting for a person: questions are answered, but the order
+        is not moved forward. ``cover`` means the agent stands in for the salesperson who owns the
+        chat: it sells as usual, but a negotiated order waits for them to confirm it.
         """
         state = load_state(conn, conversation_id)
         step_before = state.step
@@ -208,6 +342,10 @@ class AgentRuntime:
             profile=profile,
             is_open=profile.hours.is_open(self._clock()),
             introduce=introduce,
+            hold=hold,
+            cover=cover,
+            back=self._when(cover.back, profile) if cover else None,
+            offer=chat_offer(conn, conversation_id, lead_id),
         )
         state.pending = None
         self._run(turn)
@@ -226,22 +364,98 @@ class AgentRuntime:
             lang,
             turn.consent_change,
             turn.order_confirmed,
+            turn.wants_person,
         )
 
     def _run(self, t: _Turn) -> None:
-        u, s, r, lang = t.understanding, t.state, t.replies, t.lang
-        intent = u.intent
+        r, lang, intent = t.replies, t.lang, t.understanding.intent
         if t.introduce:
             t.say(r.intro(lang))
             if not t.is_open:
                 t.say(r.closed(lang))
 
+        picking = bool(t.pending_in and t.pending_in.get("mode") == "add"
+                       and t.understanding.bare_number is not None)  # fmt: skip
+        if t.hold and (intent in _SELLING_INTENTS or picking):
+            t.state.pending = t.pending_in  # keep any open choice for the person who takes over
+            t.say(r.hold_selling(lang))
+            return
+        if t.hold and intent == "human":
+            t.say(r.hold_note(lang))
+            return
+        self._answer(t)
+        if t.hold and intent not in ("opt_out", "opt_in", "thanks", "other"):
+            t.say(r.hold_note(lang))
+
+    def _deal_locked(self, t: _Turn, cart: orders.Order) -> None:
+        """A recorded deal is changed only by a person: say so and ask them."""
+        staff = t.cover.staff if t.cover else cart.deal_by or "our team"
+        t.say(t.replies.deal_locked(staff, t.back, t.lang))
+        t.handover = f"Customer wants to change the agreed deal: {t.text[:120]}"
+        t.wants_person = t.cover is None
+
+    def _deal(self, t: _Turn) -> orders.Order | None:
+        cart = t.tools.cart()
+        return cart if cart is not None and cart.has_deal and cart.lines else None
+
+    def _chat_only_offer(self, t: _Turn) -> ChatOffer | None:
+        """A discount promised in chat with no recorded deal: the agent can repeat it word for
+        word, but cannot price or confirm the order on those terms."""
+        return t.offer if t.offer is not None and self._deal(t) is None else None
+
+    def _held_for(self, t: _Turn) -> str | None:
+        """Who must give the final confirmation, or None if the agent may confirm. Keep warm:
+        while covering, a negotiated order (recorded deal or chat offer) waits for the
+        salesperson; an offer only in chat waits for them even when the agent owns the chat."""
+        offer = self._chat_only_offer(t)
+        if t.cover and (self._deal(t) is not None or offer is not None):
+            return t.cover.staff
+        return offer.staff if offer is not None else None
+
+    def _customer_name(self, t: _Turn) -> str | None:
+        """The name the customer gave, but never our salesperson's ("what did Riya offer?")."""
+        name = _person_name(t.understanding.name)
+        deal = self._deal(t)
+        staff = {n.casefold() for n in (t.cover.staff if t.cover else None,
+                                        deal.deal_by if deal else None,
+                                        t.offer.staff if t.offer else None) if n}  # fmt: skip
+        return None if name and name.casefold() in staff else name
+
+    def _unanswered(self, t: _Turn) -> None:
+        """A message with no approved answer. With a person involved, note it for them."""
+        r, lang = t.replies, t.lang
+        deal = self._deal(t)
+        if deal is not None and _PRICE_WORDS.search(t.text):
+            t.say(r.deal_terms(deal, lang))
+            self._advance(t, summary=False)
+            return
+        offer = self._chat_only_offer(t)
+        if offer is not None and _PRICE_WORDS.search(t.text):
+            t.say(r.chat_offer(offer.staff, offer.quote, t.back, lang))
+            t.handover = (
+                f"Customer asked about the discount you offered in chat. Record the deal so the "
+                f"agent can quote it: {t.text[:120]}"
+            )
+            return
+        staff = t.cover.staff if t.cover else deal.deal_by if deal else None
+        if t.cover or t.hold or deal is not None:
+            t.say(r.defer(staff, t.back, lang))
+            t.handover = f"Customer asked: {t.text[:160]}"
+            return
+        t.say(r.fallback(lang))
+        self._advance(t, summary=False)
+
+    def _answer(self, t: _Turn) -> None:
+        u, s, r, lang = t.understanding, t.state, t.replies, t.lang
+        intent = u.intent
         if intent == "human":
             t.say(r.human(lang))
             if not t.is_open and not t.introduce:
                 t.say(r.closed(lang))
+            # The order step and any open choice are kept: whoever continues picks up from here.
+            s.pending = t.pending_in
             t.handover = "Customer asked to speak to a person"
-            s.step = "handover"
+            t.wants_person = True
         elif intent == "opt_out":
             t.say(r.opt_out(lang))
             t.consent_change = "opt_out"
@@ -249,6 +463,10 @@ class AgentRuntime:
             t.say(r.opt_in(lang))
             t.consent_change = "opt_in"
         elif intent == "cancel":
+            deal = self._deal(t)
+            if deal is not None:
+                self._deal_locked(t, deal)
+                return
             t.tools.clear_cart()
             s.step, s.focus_product_id = "browsing", None
             t.say(r.cancelled(lang))
@@ -265,14 +483,19 @@ class AgentRuntime:
                 t.say(r.declined(lang))
                 self._advance(t, summary=False)
         elif intent == "remove_item":
+            deal = self._deal(t)
+            if deal is not None:
+                self._deal_locked(t, deal)
+                return
             named = t.tools.search_catalogue(t.text)
             focus = self._catalogue.get(s.focus_product_id) if s.focus_product_id else None
             targets = named or ([focus] if focus else [])
             removed = sum(t.tools.remove_from_cart(p.id) for p in targets)
+            t.cart_changed = removed > 0
             t.say(r.removed(removed, lang))
             self._advance(t, summary=True)
-        elif intent == "provide_details" and (u.name or u.address or u.pincode):
-            t.tools.save_details(u.name, u.address, u.pincode)
+        elif intent == "provide_details" and (self._customer_name(t) or u.address or u.pincode):
+            t.tools.save_details(self._customer_name(t), u.address, u.pincode)
             self._advance(t, summary=True)
             if not t.tools.cart():
                 t.say(r.ask_need(lang))
@@ -288,19 +511,32 @@ class AgentRuntime:
         elif intent == "policy" and u.topic:
             t.say(r.policy(u.topic, lang))
             self._advance(t, summary=False)
+        elif (intent in ("other", "product_info") and _PRICE_WORDS.search(t.text)
+              and (self._deal(t) or self._chat_only_offer(t))):  # fmt: skip
+            self._unanswered(t)  # restates the agreed deal or the salesperson's own words
         elif (intent in _SHOPPING_INTENTS or t.pending_in) and self._shopping(t):
             pass
         elif intent == "thanks":
             t.say(r.thanks(lang))
         elif intent == "greeting":
-            t.say(r.ask_need(lang))
-            self._advance(t, summary=False)
+            cart = t.tools.cart()
+            if cart and cart.lines:  # a returning customer sees where their order stands
+                lead = lead_core.get_lead(t.conn, t.lead_id)
+                t.say(r.summary(cart, lead.name, lead.address, lead.pincode, lang))
+                self._advance(t, summary=False, summary_shown=True)
+            else:
+                t.say(r.ask_need(lang))
+                self._advance(t, summary=False)
         else:
-            t.say(r.fallback(lang))
-            self._advance(t, summary=False)
+            self._unanswered(t)
 
     def _advance(self, t: _Turn, summary: bool, summary_shown: bool = False) -> None:
         """Moves to the next missing piece of the order and asks for it."""
+        if t.hold:
+            return
+        # Covering, the agent answers what was asked; it does not push the sale on every reply.
+        if t.cover and not (t.understanding.intent in _SELLING_INTENTS or t.cart_changed):
+            return
         r, lang, s = t.replies, t.lang, t.state
         cart = t.tools.cart()
         if cart is None or not cart.lines:
@@ -322,21 +558,40 @@ class AgentRuntime:
             s.step = "awaiting_confirmation"
             if show:
                 t.say(r.summary(cart, lead.name, lead.address, lead.pincode, lang))
-            t.say(r.ask_confirm(lang))
+            held = self._held_for(t)
+            offer = self._chat_only_offer(t)
+            if offer is not None:
+                # The summary is at list price; the salesperson's own words explain the rest.
+                t.say(r.chat_offer(offer.staff, offer.quote, t.back, lang))
+            elif held is not None:
+                t.say(r.cover_ready(held, t.back, lang))
+            else:
+                t.say(r.ask_confirm(lang))
 
     def _confirm(self, t: _Turn) -> None:
         r, lang, s = t.replies, t.lang, t.state
         cart = t.tools.cart()
         lead = lead_core.get_lead(t.conn, t.lead_id)
         ready = cart is not None and bool(cart.lines) and lead.details_complete
-        if t.step_before == "awaiting_confirmation" and ready:
+        held = self._held_for(t)
+        if held is not None and ready and t.step_before == "awaiting_confirmation":
+            # Keep warm: the salesperson who negotiated gives the final confirmation.
+            s.step = "awaiting_confirmation"
+            t.say(r.cover_confirm(held, t.back, lang))
+            t.handover = (
+                "Customer said YES to the order while you were away: please confirm"
+                if t.cover
+                else "Customer said YES, but the discount you offered is only in chat: "
+                "record the deal or confirm the order"
+            )
+        elif t.step_before == "awaiting_confirmation" and ready:
             order = t.tools.confirm_order()
             s.step, s.focus_product_id = "ordered", None
             t.order_confirmed = True
             t.say(r.confirmed(order, lead.name or "", lang))
             limit = t.profile.handover.order_total_above
             shipping = self._catalogue.shipping
-            total = orders.totals(order.lines, shipping.free_above, shipping.fee).total
+            total = orders.order_totals(order, shipping.free_above, shipping.fee).total
             if limit and total > limit:
                 t.say(r.high_value(lang))
                 t.handover = f"High-value order {order.id} (total {total}) above {limit}"
@@ -349,9 +604,20 @@ class AgentRuntime:
     def _shopping(self, t: _Turn) -> bool:
         """Product questions, catalogue browsing and adding to the cart. False if not applicable."""
         u, s, r, lang = t.understanding, t.state, t.replies, t.lang
+        if u.intent == "add_item" and not t.hold:
+            deal = self._deal(t)
+            if deal is not None:
+                # "make it 30 sets" needs no product name to change the deal; a request naming
+                # neither a quantity nor a product (e.g. gift wrapping) is noted for the person.
+                if u.quantity or t.tools.search_catalogue(t.text):
+                    self._deal_locked(t, deal)
+                    return True
+                return False
         pending = t.pending_in
         options: list[str] = pending["options"] if pending else []
         mode: str | None = pending["mode"] if pending else None
+        if t.hold:
+            mode = None  # answer about the product, but add nothing to the cart
         quantity = u.quantity or (pending.get("quantity") if pending else None)
         matches = t.tools.search_catalogue(t.text)
         product: Product | None = None
@@ -416,11 +682,23 @@ class AgentRuntime:
             }
             return True
 
+        deal = self._deal(t)
+        if deal is not None:
+            self._deal_locked(t, deal)
+            return True
         result = t.tools.add_to_cart(product, variant, quantity or 1)
+        if result.bulk:
+            what = r.variant_text(product, variant, lang)
+            staff = t.cover.staff if t.cover else None
+            t.say(r.bulk(quantity or 1, what, staff, lang))
+            t.handover = f"Bulk order request: {quantity or 1} x {product.name} ({variant.label})"
+            t.wants_person = t.cover is None
+            return True
         if not result.added:
             t.say(r.low_stock(product, variant, result.available, lang))
             self._advance(t, summary=False)
             return True
+        t.cart_changed = True
         cart = t.tools.cart()
         if cart is not None:
             t.say(r.added(product, variant, quantity or 1, cart, lang))
