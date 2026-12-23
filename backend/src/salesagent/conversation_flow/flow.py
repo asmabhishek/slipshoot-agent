@@ -544,7 +544,7 @@ def list_conversations(conn: sqlite3.Connection, limit: int = 50) -> list[dict[s
 
 def conversation_detail(conn: sqlite3.Connection, conversation_id: int) -> dict[str, Any] | None:
     head = conn.execute(
-        "SELECT c.id, c.channel, l.phone, l.name FROM conversation c "
+        "SELECT c.id, c.lead_id, c.channel, l.phone, l.name FROM conversation c "
         "JOIN lead l ON l.id = c.lead_id WHERE c.id = ?",
         (conversation_id,),
     ).fetchone()
@@ -557,6 +557,7 @@ def conversation_detail(conn: sqlite3.Connection, conversation_id: int) -> dict[
     ).fetchall()
     return {
         "id": head["id"],
+        "lead_id": head["lead_id"],
         "channel": head["channel"],
         "phone": lead_core.mask_phone(head["phone"]),
         "name": head["name"],

@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   api,
@@ -131,10 +130,8 @@ export default function ProfilePage() {
 
   return (
     <main>
-      <p className="eyebrow">LOCAL DEVELOPMENT / NO SIGN-IN YET</p>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1>Business profile</h1>
-        <Link href="/">← Back to the portal</Link>
       </div>
       <p className="muted">
         One profile for every channel: WhatsApp, incoming calls and future providers. Prices, stock, the YES order

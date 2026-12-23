@@ -39,7 +39,7 @@ def columns(db: Database, table: str) -> list[str]:
 def test_a_new_database_gets_every_module_at_its_latest_version(tmp_path: Path) -> None:
     db = Database(f"sqlite:///{tmp_path / 'new.db'}")
     applied = db.migrate(MODULES)
-    assert len(applied) == len(MODULES) + 3  # baselines, message.purpose, lead status, customer
+    assert len(applied) == len(MODULES) + sum(len(m.migrations) for m in MODULES)
     assert "purpose" in columns(db, "message")
     assert "status" in columns(db, "lead")
     assert "customer_id" in columns(db, "lead")

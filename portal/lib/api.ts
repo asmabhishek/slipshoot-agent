@@ -105,6 +105,13 @@ export class ApiError extends Error {
   }
 }
 
+let currentUser: string | null = null;
+
+/** The stand-in user every later call is made as. */
+export function setApiUser(id: string) {
+  currentUser = id;
+}
+
 /** Calls the backend through the portal's own origin. State changes carry the admin header. */
 export async function api<T>(path: string, init: { method?: "POST" | "PUT"; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? "GET";
@@ -113,6 +120,7 @@ export async function api<T>(path: string, init: { method?: "POST" | "PUT"; body
     cache: "no-store",
     headers: {
       ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(currentUser === null ? {} : { "X-Local-User": currentUser }),
       ...(method === "GET" ? {} : { "X-Local-Admin": "1" }),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -249,10 +257,94 @@ export type CustomerMerge = {
   merged_at: string;
 };
 
+export type OpenTask = { id: number; kind: string; reason: string; created_at: string };
+
 export type LeadDetail = Lead & {
+  tasks: OpenTask[];
   history: LeadStatusChange[];
   customer_leads: CustomerLead[];
   customer_merges: CustomerMerge[];
+};
+
+export type Role = "admin" | "manager" | "sales";
+export type LocalUser = { id: string; name: string; role: Role };
+
+/** Why a person should act on a lead now. */
+export type Need = {
+  kind: "handover" | "undelivered" | "unanswered" | "no_answer" | "quiet";
+  detail: string | null;
+  since: string;
+  task_id: number | null;
+};
+
+export type WorkLead = {
+  id: number;
+  name: string | null;
+  phone: string;
+  status: LeadStatus;
+  status_label: string;
+  assigned_to: string | null;
+  source: string;
+  last_channel: string | null;
+  created_at: string;
+  last_at: string;
+  last_message: string;
+  inquiry: string;
+  last_direction: "in" | "out" | null;
+  is_new: boolean;
+  need: Need | null;
+};
+
+/** What happened on one lead since the person last caught up. */
+export type Activity = {
+  lead: WorkLead;
+  customer_messages: number;
+  agent_replies: number;
+  reminders: number;
+  status_from: string | null;
+  status_to: string | null;
+  orders: number;
+  order_value: number;
+  asked_for_person: boolean;
+  last_at: string;
+};
+
+export type Workday = {
+  generated_at: string;
+  since: string;
+  first_visit: boolean;
+  todo: WorkLead[];
+  todo_total: number;
+  approaching: WorkLead[];
+  approaching_total: number;
+  activity: Activity[];
+  totals: Record<
+    "leads" | "new_customers" | "customer_messages" | "agent_replies" | "reminders" | "orders" | "order_value", number
+  >;
+  open_leads: number;
+  personal?: {
+    orders_7d: number;
+    month_value: number;
+    pipeline: Record<PipelineStage, number>;
+    recent: WorkLead[];
+    customers_wrote: number;
+  };
+};
+
+export type PipelineStage = "new" | "contacted" | "interested" | "waiting" | "confirmed";
+export type DashboardPeriod = "today" | "7d" | "30d";
+export type DashboardMetric = "new_leads" | "contacted" | "orders" | "order_value" | "conversion" | "response";
+export type TeamReport = {
+  start: string;
+  end: string;
+  metrics: Record<DashboardMetric, number | null>;
+  previous: Record<DashboardMetric, number | null>;
+  trend: TeamReport["metrics"][];
+  journey: Record<PipelineStage | "other", number>;
+  sources: { label: string; count: number }[];
+  status_changes: { agent: number; staff: number };
+  team: { name: string; open_leads: number; handovers: number; orders: number; order_value: number }[];
+  health?: { queue: number; dead: number; outbound_enabled: boolean; engaged_scopes: string[] };
 };
 
 export type IdentityReview = {

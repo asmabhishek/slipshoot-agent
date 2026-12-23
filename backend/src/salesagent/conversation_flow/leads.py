@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from salesagent import lead_core
+from salesagent import handover_tasks, lead_core
 
 UNASSIGNED = "__none__"
 _CLOSED = ("confirmed", "rejected", "opted_out")
@@ -26,6 +26,7 @@ class LeadFilter:
     created_from: date | None = None
     created_to: date | None = None
     search: str | None = None
+    visible_to: str | None = None  # a salesperson's name; None means no restriction
 
 
 _BASE = """
@@ -44,9 +45,30 @@ LEFT JOIN message m ON m.id = (SELECT MAX(id) FROM message WHERE conversation_id
 """
 
 
+# What a salesperson may see: their own leads, and customers nobody has yet who still need
+# someone (an open lead, or a request for a person on any lead). Only fixed statuses are joined in.
+_OPEN = ", ".join(f"'{s}'" for s in lead_core.OPEN_STATUSES)
+VISIBLE_TO = f"""(l.assigned_to = ? OR (l.assigned_to IS NULL AND (
+    l.status IN ({_OPEN})
+    OR EXISTS (SELECT 1 FROM task t WHERE t.lead_id = l.id AND t.status = 'open'))))"""  # noqa: S608
+
+
+def can_see_lead(conn: sqlite3.Connection, lead_id: int, visible_to: str | None) -> bool:
+    if visible_to is None:
+        return True
+    row = conn.execute(
+        f"SELECT 1 FROM lead l WHERE l.id = ? AND {VISIBLE_TO}",  # noqa: S608 - fixed SQL
+        (lead_id, visible_to),
+    ).fetchone()
+    return row is not None
+
+
 def _where(f: LeadFilter, with_status: bool) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
+    if f.visible_to is not None:
+        clauses.append(VISIBLE_TO)
+        params.append(f.visible_to)
     if with_status and f.statuses:
         clauses.append(f"l.status IN ({', '.join('?' for _ in f.statuses)})")
         params.extend(f.statuses)
@@ -151,12 +173,16 @@ def list_leads(conn: sqlite3.Connection, f: LeadFilter, limit: int = 100) -> dic
     }
 
 
-def lead_detail(conn: sqlite3.Connection, lead_id: int) -> dict[str, Any] | None:
+def lead_detail(
+    conn: sqlite3.Connection, lead_id: int, visible_to: str | None = None
+) -> dict[str, Any] | None:
+    """None when there is no such lead or ``visible_to`` may not see it."""
     row = conn.execute(f"{_BASE} WHERE l.id = ?", (lead_id,)).fetchone()
-    if row is None:
+    if row is None or not can_see_lead(conn, lead_id, visible_to):
         return None
     detail = _row(row)
     detail["history"] = lead_core.status_history(conn, lead_id)
+    detail["tasks"] = handover_tasks.open_tasks(conn, lead_id)
     customer_root_id = lead_core.customer_root_id(conn, int(row["customer_id"]))
     customer_leads = conn.execute(
         """
@@ -185,8 +211,10 @@ def lead_detail(conn: sqlite3.Connection, lead_id: int) -> dict[str, Any] | None
             "created_at": lead["created_at"],
         }
         for lead in customer_leads
+        if can_see_lead(conn, lead["id"], visible_to)
     ]
-    detail["customer_merges"] = lead_core.list_customer_merges(
-        conn, customer_root_id
+    # Merging and splitting customers is a manager's job.
+    detail["customer_merges"] = (
+        lead_core.list_customer_merges(conn, customer_root_id) if visible_to is None else []
     )
     return detail

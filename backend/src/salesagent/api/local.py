@@ -1,37 +1,55 @@
 """Read and admin endpoints for the local portal. Mounted only when ENV=local.
 
-There is no login yet (FND-SEC-1/2 come later). Instead every route refuses requests whose Host is
-not loopback (DNS rebinding) and every state-changing request must carry ``X-Local-Admin: 1``,
-which a web page on another origin cannot send without a CORS preflight this API never allows.
+There is no login yet (FND-SEC-1/2 come later). The portal names a stand-in user in
+``X-Local-User`` (see ``local_users``), which decides what the request may see and do. Every route
+refuses requests whose Host is not loopback (DNS rebinding) and every state-changing request must
+carry ``X-Local-Admin: 1``, which a web page on another origin cannot send without a CORS preflight
+this API never allows.
 """
 
 from __future__ import annotations
 
 import base64
 import re
-from datetime import date
+import sqlite3
+from datetime import UTC, date, timedelta
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
-from salesagent import audit, ingestion, lead_core, orders, outbox_queue, scheduler
+from salesagent import (
+    audit,
+    handover_tasks,
+    ingestion,
+    lead_core,
+    orders,
+    outbox_queue,
+    scheduler,
+)
+from salesagent.api.local_users import USERS, LocalUser, current_user, require
 from salesagent.config import LOOPBACK_HOSTS
 from salesagent.contact_policy import list_switches, set_switch
 from salesagent.container import Container
 from salesagent.conversation_flow import (
     LeadFilter,
     VoiceUnavailable,
+    can_see_lead,
     conversation_detail,
     lead_detail,
     list_conversations,
     list_leads,
+    workday,
 )
+from salesagent.conversation_flow.reporting import Period, team_overview
 from salesagent.knowledge import BusinessProfile, ProfileConflict, ProfileError, profile_warnings
 from salesagent.llm_gateway import LlmError, LlmUnavailable
 
-ACTOR = "portal"  # stand-in until sign-in exists
+AnyUser = Annotated[LocalUser, Depends(current_user)]
+Manager = Annotated[LocalUser, Depends(require("admin", "manager"))]
+Admin = Annotated[LocalUser, Depends(require("admin"))]
 ADMIN_HEADER = "x-local-admin"
 
 
@@ -45,6 +63,7 @@ def local_only(request: Request) -> None:
 router = APIRouter(prefix="/local", tags=["local"], dependencies=[Depends(local_only)])
 
 MAX_AUDIO_BYTES = 10_000_000
+FIRST_VISIT_LOOKBACK = timedelta(days=7)
 
 
 def _container(request: Request) -> Container:
@@ -52,23 +71,102 @@ def _container(request: Request) -> Container:
     return container
 
 
+def _own_lead(conn: sqlite3.Connection, lead_id: int, user: LocalUser) -> None:
+    """A salesperson changes only leads that are theirs. Managers and admins change any."""
+    if user.scope is None:
+        return
+    detail = lead_detail(conn, lead_id, user.scope)
+    if detail is None:
+        raise LookupError(f"No lead {lead_id}")
+    if detail["assigned_to"] != user.name:
+        raise HTTPException(status_code=403, detail="A manager must assign this customer first")
+
+
+@router.get("/users")
+def local_users() -> list[dict[str, str]]:
+    return [vars(u) for u in USERS]
+
+
+@router.get("/workday")
+def my_workday(request: Request, user: AnyUser) -> dict[str, Any]:
+    """What needs this person now, who is approaching, and what the agent did since last time."""
+    container = _container(request)
+    now = container.clock()
+    with container.db.transaction() as conn:
+        seen = handover_tasks.seen_at(conn, user.id)
+        since = seen or now - FIRST_VISIT_LOOKBACK
+        view = workday(
+            conn, user.scope, since, now.astimezone(ZoneInfo(container.settings.default_timezone))
+        )
+    return {
+        "generated_at": now.astimezone(UTC).isoformat(timespec="microseconds"),
+        "since": since.isoformat(),
+        "first_visit": seen is None,
+        **view,
+    }
+
+
+@router.get("/team-overview")
+def overview(request: Request, user: Manager, period: Period = "7d") -> dict[str, Any]:
+    container = _container(request)
+    now = container.clock().astimezone(ZoneInfo(container.settings.default_timezone))
+    with container.db.transaction() as conn:
+        report = team_overview(conn, now, period, [u.name for u in USERS if u.role == "sales"])
+    if user.role == "admin":
+        jobs = outbox_queue.count_by_status(container.db)
+        state = switches(request, user)
+        report["health"] = {
+            "queue": jobs.get("pending", 0) + jobs.get("running", 0),
+            "dead": jobs.get("dead", 0),
+            "outbound_enabled": state["armed"]["outbound_enabled"],
+            "engaged_scopes": [s["scope"] for s in state["switches"] if s["engaged"]],
+        }
+    return report
+
+
+class CaughtUp(BaseModel):
+    up_to: AwareDatetime  # generated_at of the view that was read, so later events stay new
+
+
+@router.post("/workday/seen")
+def caught_up(body: CaughtUp, request: Request, user: AnyUser) -> dict[str, str]:
+    container = _container(request)
+    up_to = min(body.up_to, container.clock())
+    with container.db.transaction() as conn:
+        handover_tasks.mark_seen(conn, user.id, up_to)
+    return {"seen_at": up_to.isoformat()}
+
+
+@router.post("/tasks/{task_id}/done")
+def finish_task(task_id: int, request: Request, user: AnyUser) -> dict[str, str]:
+    try:
+        with _container(request).db.transaction() as conn:
+            _own_lead(conn, handover_tasks.task_lead_id(conn, task_id), user)
+            handover_tasks.finish_task(conn, task_id, user.name)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="No such task") from exc
+    return {"status": "done"}
+
+
 @router.get("/conversations")
-def conversations(request: Request) -> list[dict[str, Any]]:
+def conversations(request: Request, user: Manager) -> list[dict[str, Any]]:
     with _container(request).db.transaction() as conn:
         return list_conversations(conn)
 
 
 @router.get("/conversations/{conversation_id}")
-def conversation(conversation_id: int, request: Request) -> dict[str, Any]:
+def conversation(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     with _container(request).db.transaction() as conn:
         detail = conversation_detail(conn, conversation_id)
+        if detail and not can_see_lead(conn, detail["lead_id"], user.scope):
+            detail = None  # the same answer as for one that does not exist
     if detail is None:
         raise HTTPException(status_code=404, detail="No such conversation")
     return detail
 
 
 @router.get("/orders")
-def confirmed_orders(request: Request) -> list[dict[str, object]]:
+def confirmed_orders(request: Request, user: Manager) -> list[dict[str, object]]:
     with _container(request).db.transaction() as conn:
         return orders.list_confirmed(conn)
 
@@ -76,6 +174,7 @@ def confirmed_orders(request: Request) -> list[dict[str, object]]:
 @router.get("/leads")
 def leads(
     request: Request,
+    user: AnyUser,
     status: Annotated[str | None, Query(max_length=200)] = None,
     source: Annotated[str | None, Query(max_length=40)] = None,
     channel: Annotated[str | None, Query(max_length=40)] = None,
@@ -91,23 +190,30 @@ def leads(
     if unknown:
         raise HTTPException(status_code=422, detail=f"Unknown status: {', '.join(unknown)}")
     lead_filter = LeadFilter(
-        statuses, source or None, channel or None, assigned or None, created_from, created_to, q
+        statuses,
+        source or None,
+        channel or None,
+        assigned or None,
+        created_from,
+        created_to,
+        q,
+        user.scope,
     )
     with _container(request).db.transaction() as conn:
         return list_leads(conn, lead_filter, limit)
 
 
 @router.get("/leads/{lead_id}")
-def lead(lead_id: int, request: Request) -> dict[str, Any]:
+def lead(lead_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     with _container(request).db.transaction() as conn:
-        detail = lead_detail(conn, lead_id)
+        detail = lead_detail(conn, lead_id, user.scope)
     if detail is None:
         raise HTTPException(status_code=404, detail="No such lead")
     return detail
 
 
 @router.get("/identity-reviews")
-def identity_reviews(request: Request) -> list[dict[str, Any]]:
+def identity_reviews(request: Request, user: Manager) -> list[dict[str, Any]]:
     with _container(request).db.transaction() as conn:
         return lead_core.list_identity_reviews(conn)
 
@@ -118,11 +224,11 @@ class IdentityReviewDecision(BaseModel):
 
 @router.put("/identity-reviews/{review_id}")
 def decide_identity_review(
-    review_id: int, body: IdentityReviewDecision, request: Request
+    review_id: int, body: IdentityReviewDecision, request: Request, user: Manager
 ) -> dict[str, Any]:
     try:
         with _container(request).db.transaction() as conn:
-            return lead_core.decide_identity_review(conn, review_id, body.decision, ACTOR)
+            return lead_core.decide_identity_review(conn, review_id, body.decision, user.name)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="No such identity review") from exc
     except ValueError as exc:
@@ -130,10 +236,10 @@ def decide_identity_review(
 
 
 @router.put("/identity-merges/{merge_id}/split")
-def split_identity_merge(merge_id: int, request: Request) -> dict[str, str]:
+def split_identity_merge(merge_id: int, request: Request, user: Manager) -> dict[str, str]:
     try:
         with _container(request).db.transaction() as conn:
-            lead_core.split_customer_merge(conn, merge_id, ACTOR)
+            lead_core.split_customer_merge(conn, merge_id, user.name)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="No active customer merge") from exc
     except ValueError as exc:
@@ -147,11 +253,14 @@ class LeadStatusChange(BaseModel):
 
 
 @router.put("/leads/{lead_id}/status")
-def change_lead_status(lead_id: int, body: LeadStatusChange, request: Request) -> dict[str, Any]:
+def change_lead_status(
+    lead_id: int, body: LeadStatusChange, request: Request, user: AnyUser
+) -> dict[str, Any]:
     try:
         with _container(request).db.transaction() as conn:
-            lead_core.staff_update(conn, lead_id, body.status, ACTOR, body.note)
-            detail = lead_detail(conn, lead_id)
+            _own_lead(conn, lead_id, user)
+            lead_core.staff_update(conn, lead_id, body.status, user.name, body.note)
+            detail = lead_detail(conn, lead_id, user.scope)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="No such lead") from exc
     return detail or {}
@@ -162,10 +271,12 @@ class LeadAssignment(BaseModel):
 
 
 @router.put("/leads/{lead_id}/assignee")
-def assign_lead(lead_id: int, body: LeadAssignment, request: Request) -> dict[str, Any]:
+def assign_lead(
+    lead_id: int, body: LeadAssignment, request: Request, user: Manager
+) -> dict[str, Any]:
     try:
         with _container(request).db.transaction() as conn:
-            lead_core.assign(conn, lead_id, body.assigned_to, ACTOR)
+            lead_core.assign(conn, lead_id, body.assigned_to, user.name)
             detail = lead_detail(conn, lead_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="No such lead") from exc
@@ -173,12 +284,12 @@ def assign_lead(lead_id: int, body: LeadAssignment, request: Request) -> dict[st
 
 
 @router.get("/queue")
-def queue(request: Request) -> dict[str, int]:
+def queue(request: Request, user: Admin) -> dict[str, int]:
     return outbox_queue.count_by_status(_container(request).db)
 
 
 @router.get("/jobs/dead")
-def dead_jobs(request: Request) -> list[dict[str, Any]]:
+def dead_jobs(request: Request, user: Admin) -> list[dict[str, Any]]:
     return outbox_queue.list_dead(_container(request).db)
 
 
@@ -187,21 +298,21 @@ class ReplayJobs(BaseModel):
 
 
 @router.post("/jobs/dead/replay")
-def replay_dead_jobs(body: ReplayJobs, request: Request) -> dict[str, int]:
-    return {"requeued": outbox_queue.requeue_dead(_container(request).db, ACTOR, body.id)}
+def replay_dead_jobs(body: ReplayJobs, request: Request, user: Admin) -> dict[str, int]:
+    return {"requeued": outbox_queue.requeue_dead(_container(request).db, user.name, body.id)}
 
 
 @router.get("/quarantine")
-def quarantine(request: Request) -> list[dict[str, Any]]:
+def quarantine(request: Request, user: Admin) -> list[dict[str, Any]]:
     with _container(request).db.transaction() as conn:
         return ingestion.list_quarantine(conn)
 
 
 @router.post("/quarantine/{quarantine_id}/replay")
-def replay_quarantine(quarantine_id: int, request: Request) -> dict[str, int]:
+def replay_quarantine(quarantine_id: int, request: Request, user: Admin) -> dict[str, int]:
     try:
         with _container(request).db.transaction() as conn:
-            result = ingestion.replay_quarantined(conn, quarantine_id, ACTOR)
+            result = ingestion.replay_quarantined(conn, quarantine_id, user.name)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -210,7 +321,7 @@ def replay_quarantine(quarantine_id: int, request: Request) -> dict[str, int]:
 
 
 @router.get("/switches")
-def switches(request: Request) -> dict[str, Any]:
+def switches(request: Request, user: Admin) -> dict[str, Any]:
     container = _container(request)
     settings = container.settings
     with container.db.transaction() as conn:
@@ -231,17 +342,17 @@ class SwitchChange(BaseModel):
 
 
 @router.post("/switches/{scope}")
-def change_switch(scope: str, body: SwitchChange, request: Request) -> dict[str, Any]:
+def change_switch(scope: str, body: SwitchChange, request: Request, user: Admin) -> dict[str, Any]:
     try:
         with _container(request).db.transaction() as conn:
-            switch = set_switch(conn, scope, body.engaged, ACTOR, body.reason)
+            switch = set_switch(conn, scope, body.engaged, user.name, body.reason)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return vars(switch)
 
 
 @router.get("/followups")
-def followups(request: Request, include_cancelled: bool = False) -> dict[str, Any]:
+def followups(request: Request, user: Manager, include_cancelled: bool = False) -> dict[str, Any]:
     container = _container(request)
     settings = container.settings
     with container.db.transaction() as conn:
@@ -261,7 +372,7 @@ def followups(request: Request, include_cancelled: bool = False) -> dict[str, An
 
 @router.get("/audit")
 def audit_trail(
-    request: Request, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    request: Request, user: Admin, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> list[dict[str, str]]:
     with _container(request).db.transaction() as conn:
         return audit.recent(conn, limit)
@@ -279,7 +390,7 @@ def _profile_view(container: Container) -> dict[str, Any]:
 
 
 @router.get("/profile")
-def business_profile(request: Request) -> dict[str, Any]:
+def business_profile(request: Request, user: Admin) -> dict[str, Any]:
     return _profile_view(_container(request))
 
 
@@ -288,29 +399,31 @@ class ProfileSave(BaseModel):
     profile: dict[str, Any]
 
 
-def _saved(container: Container, action: str, profile: BusinessProfile) -> dict[str, Any]:
+def _saved(
+    container: Container, user: LocalUser, action: str, profile: BusinessProfile
+) -> dict[str, Any]:
     with container.db.transaction() as conn:
-        audit.record(conn, ACTOR, action, f"business_profile:{profile.business_id}",
+        audit.record(conn, user.name, action, f"business_profile:{profile.business_id}",
                      f"version {profile.version}")  # fmt: skip
     container.voice_agent.publish(profile)
     return _profile_view(container)
 
 
 @router.put("/profile")
-def save_business_profile(body: ProfileSave, request: Request) -> dict[str, Any]:
+def save_business_profile(body: ProfileSave, request: Request, user: Admin) -> dict[str, Any]:
     """Saves a new version, then starts publishing the voice agent in the background."""
     container = _container(request)
     try:
-        profile = container.profiles.save(body.profile, body.expected_version, ACTOR)
+        profile = container.profiles.save(body.profile, body.expected_version, user.name)
     except ProfileConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ProfileError as exc:
         raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
-    return _saved(container, "profile.save", profile)
+    return _saved(container, user, "profile.save", profile)
 
 
 @router.get("/profile/history")
-def business_profile_history(request: Request) -> list[dict[str, Any]]:
+def business_profile_history(request: Request, user: Admin) -> list[dict[str, Any]]:
     return _container(request).profiles.history()
 
 
@@ -320,34 +433,34 @@ class ProfileRestore(BaseModel):
 
 @router.post("/profile/restore/{version}")
 def restore_business_profile(
-    version: int, body: ProfileRestore, request: Request
+    version: int, body: ProfileRestore, request: Request, user: Admin
 ) -> dict[str, Any]:
     container = _container(request)
     try:
-        profile = container.profiles.restore(version, body.expected_version, ACTOR)
+        profile = container.profiles.restore(version, body.expected_version, user.name)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProfileConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ProfileError as exc:
         raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
-    return _saved(container, "profile.restore", profile)
+    return _saved(container, user, "profile.restore", profile)
 
 
 @router.get("/profile/voice")
-def voice_agent_status(request: Request) -> dict[str, Any]:
+def voice_agent_status(request: Request, user: Admin) -> dict[str, Any]:
     return _container(request).voice_agent.status()
 
 
 @router.post("/profile/voice/publish")
-def publish_voice_agent(request: Request) -> dict[str, Any]:
+def publish_voice_agent(request: Request, user: Admin) -> dict[str, Any]:
     container = _container(request)
     return container.voice_agent.publish(container.profiles.current())
 
 
 @router.post("/voice/turn")
 async def voice_turn(
-    request: Request, phone: Annotated[str, Query(pattern=r"^\+?[1-9]\d{6,14}$")]
+    request: Request, user: Admin, phone: Annotated[str, Query(pattern=r"^\+?[1-9]\d{6,14}$")]
 ) -> dict[str, str]:
     """Posts raw audio (e.g. Content-Type: audio/wav) as the customer's turn on a call.
 

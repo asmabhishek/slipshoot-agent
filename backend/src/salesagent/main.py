@@ -57,7 +57,7 @@ MODULES = [
     ModuleSchema("lead_core", lead_core.SCHEMA, tuple(lead_core.MIGRATIONS)),
     ModuleSchema("orders", orders.SCHEMA),
     ModuleSchema("contact_policy", contact_policy.SCHEMA),
-    ModuleSchema("handover_tasks", handover_tasks.SCHEMA),
+    ModuleSchema("handover_tasks", handover_tasks.SCHEMA, tuple(handover_tasks.MIGRATIONS)),
     ModuleSchema("agent_runtime", agent_runtime.SCHEMA),
     ModuleSchema(
         "conversation_flow", conversation_flow.SCHEMA, tuple(conversation_flow.MIGRATIONS)
@@ -178,7 +178,7 @@ def create_app(
         return response
 
     app.state.settings = settings
-    app.state.container = Container(settings, db, flow, catalogue, profiles, voice_agent)
+    app.state.container = Container(settings, db, flow, catalogue, profiles, voice_agent, clock)
     app.state.worker = worker
     app.include_router(health.router)
     if settings.simulator_enabled:

@@ -32,7 +32,6 @@ export default function IdentityReviewPage() {
 
   return (
     <main>
-      <p className="eyebrow">CUSTOMER IDENTITY REVIEW</p>
       <h1>Possible matches</h1>
       <p className="muted">
         Exact identity matches are suggestions, not automatic merges. Confirm only when these records

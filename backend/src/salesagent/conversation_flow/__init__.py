@@ -14,7 +14,14 @@ from salesagent.conversation_flow.flow import (
     list_conversations,
 )
 from salesagent.conversation_flow.followups import FollowupConfig
-from salesagent.conversation_flow.leads import UNASSIGNED, LeadFilter, lead_detail, list_leads
+from salesagent.conversation_flow.leads import (
+    UNASSIGNED,
+    LeadFilter,
+    can_see_lead,
+    lead_detail,
+    list_leads,
+)
+from salesagent.conversation_flow.workday import workday
 
 __all__ = [
     "MIGRATIONS",
@@ -26,8 +33,10 @@ __all__ = [
     "LeadFilter",
     "VoiceTurnResult",
     "VoiceUnavailable",
+    "can_see_lead",
     "conversation_detail",
     "lead_detail",
     "list_conversations",
     "list_leads",
+    "workday",
 ]

@@ -70,7 +70,7 @@ The two source documents are treated as **one requirement**: the business brief 
 | Entity | Meaning and key rules |
 |---|---|
 | **Customer (Contact / Account)** | The person and (optionally) the organisation. **One customer has many leads (enquiries).** The customer holds its identities: phone, email and platform handles (WhatsApp, Instagram, LinkedIn profile URL), plus a preferred channel that staff may set. Exact matches between distinct records, and name-only or unclear matches, are suggested for staff review; they do not merge or share cross-channel context until staff confirms. Repeat messages from the same channel identity continue that channel's existing conversation and active lead, without linking other records (FR-ID-1 to FR-ID-3). **[Decision OQ-B22]** Behaviour measures (enquiries, conversions, "price checker" label, multi-platform "hot" flag) are kept per customer (FR-LEAD-5, FR-LEAD-6). |
-| **Lead (enquiry)** | One enquiry by a customer, with source platform, campaign, contact channel, receipt time, raw payload, external reference, lead status, assigned salesperson and follow-up date. Repeated delivery of the same event is **not** a new lead. A new message continues the customer's last lead while it is open; if the last lead is Confirmed or Rejected, a new lead is created under the same customer and the closed lead stays closed (FR-ID-5). **[Decision 2026-12-22]** |
+| **Lead (enquiry)** | One enquiry by a customer, with source platform, campaign, contact channel, receipt time, raw payload, external reference, lead status, assigned salesperson and follow-up date. Repeated delivery of the same event is **not** a new lead. A new message continues the customer's last lead while it is open; if the last lead is Confirmed, Rejected or Opted out, a new lead is created under the same customer and the closed lead stays closed. An Opted-out lead's suppression remains active until the consent workflow lifts it (FR-ID-5). **[Decision OQ-B20]** |
 | **Opportunity** | A potential sale for one contact/account and offering. A second enquiry from an existing customer is not automatically a duplicate opportunity. |
 | **Conversation / Message / Call** | Channel-level interaction history with direction, language, timestamps, delivery status, and summary. Conversation channel is separate from acquisition source. |
 | **Qualification** | Structured answers and the exact status of each field (provided, unknown, declined, not asked), plus outcome, reasons and next step. |
@@ -91,7 +91,7 @@ Captured → de-duplicated → contact policy checked → contact queued → att
 - Stages may be skipped (a buyer can purchase without a demo); a missed call is not a loss. At every stage the system MUST allow human ownership, opt-out, next action, reason codes and a complete activity history.
 - Stage transitions MUST be validated by a state machine so late or out-of-order events cannot regress or reopen a lead (for example, a late "attempted" event must not reopen an opted-out lead or undo a booking).
 
-### 4.2 Lead status (sales working status) **[Decision 2026-12-22]**
+### 4.2 Lead status (sales working status) **[Decision OQ-B20; 2026-12-22]**
 
 Sales staff work with one **lead status** per lead. It is a working view over the separate tracks in section 4.1 and principle 2.3.1; it does not replace them. The consent track stays authoritative for contact permission, and the commercial record stays authoritative for orders and revenue (section 7).
 
@@ -103,12 +103,12 @@ Sales staff work with one **lead status** per lead. It is a working view over th
 | **Waiting for customer** | Information sent or question asked; waiting for the customer's reply (follow-up cadence may run, section 5.9) | Open |
 | **Confirmed (order placed)** | Won | Confirmed |
 | **Rejected / lost** | Disqualified, declined or lost | Rejected |
-| **Not reachable** | Not reached after the permitted attempts (a missed call alone is not a loss) | To be confirmed (OQ-B20) |
-| **Opted out** | Consent track: opt-out recorded (FR-CON-2) | To be confirmed (OQ-B20) |
+| **Not reachable** | Not reached after the permitted attempts (a missed call alone is not a loss) | Open |
+| **Opted out** | Consent track: opt-out recorded (FR-CON-2) | Status filter only (no tab) |
 
-- The agent sets the status automatically through a state-machine-validated tool; staff can change it in the portal. Every change is kept in the lead's history (FR-LEAD-3).
+- The agent sets the status automatically through a state-machine-validated tool; staff can change it in the portal. Every change is kept in the lead's history (FR-LEAD-3). Staff may set **Confirmed (order placed)**; the agent may set it only when the commercial record confirms an order, never from customer intent alone.
 - Changing the status away from **Opted out** does not lift the suppression; only the consent workflow can (FR-CON-2, FR-CON-5).
-- A closed lead (Confirmed or Rejected) is never reopened automatically; a new message creates a new lead under the same customer (FR-ID-5).
+- A closed lead (Confirmed, Rejected or Opted out) is never reopened automatically; a new message creates a new lead under the same customer. For Opted out, suppression remains active until the consent workflow lifts it (FR-ID-5).
 
 ## 5. Functional requirements
 
@@ -133,7 +133,7 @@ Sales staff work with one **lead status** per lead. It is a working view over th
 | FR-ID-2 | Name-only, partial or otherwise unclear matches MUST go to a review queue rather than merge automatically. Until a reviewer confirms the match, the records stay separate and share no conversation context (FR-AGT-8). **[Decision OQ-B22]** | P0 |
 | FR-ID-3 | Every staff-confirmed merge MUST be audited, preserve full history and be reversible (a split restores the original customers, leads and identities). **[Decision OQ-B22]** | P0 |
 | FR-ID-4 | A customer MUST be able to hold many leads and many identities. Staff MUST see the customer's timeline across all leads and channels, including staff-entered notes and pasted chats (FR-LEAD-7). **[Decision 2026-12-22]** | P0 |
-| FR-ID-5 | A new message from a known customer MUST continue the customer's last lead if it is open. If the last lead is Confirmed or Rejected, the system MUST create a new lead under the same customer; the closed lead stays closed and is never reopened automatically. Same-channel messages from an existing channel identity continue that channel's conversation and active lead. **[Decision OQ-B22]** | P0 |
+| FR-ID-5 | A new message from a known customer MUST continue the customer's last lead if it is open. If the last lead is Confirmed, Rejected or Opted out, the system MUST create a new lead under the same customer; the closed lead stays closed and is never reopened automatically. When the last lead is Opted out, suppression remains active until the consent workflow lifts it. Same-channel messages from an existing channel identity continue that channel's conversation and active lead unless the last lead is Opted out, in which case a new lead is created. **[Decision OQ-B20, OQ-B22]** | P0 |
 
 ### 5.3 Consent, contact policy and suppression
 
@@ -286,7 +286,7 @@ Sales staff work with one **lead status** per lead. It is a working view over th
 |---|---|---|
 | FR-LEAD-1 | The portal MUST show **one leads list** (no separate tables) with tabs **Open / Confirmed / Rejected** and filters for status, source platform, contact channel, date range and assigned salesperson, plus search by name or phone. | P0 |
 | FR-LEAD-2 | Each lead MUST have one of these statuses: **New, Contacted, Interested, Waiting for customer, Confirmed (order placed), Rejected / lost, Not reachable, Opted out**, mapped to the lifecycle as in section 4.2. | P0 |
-| FR-LEAD-3 | The agent MUST set the status automatically; sales staff MUST be able to change it in the portal. Every change MUST be kept in the lead's history (who or which agent, when, from, to, note). The agent MUST NOT set **Confirmed (order placed)** from customer intent alone (section 2.2, FR-QT-3); who may set it is open (OQ-B20). | P0 |
+| FR-LEAD-3 | The agent MUST set the status automatically; sales staff MUST be able to change it in the portal. Every change MUST be kept in the lead's history (who or which agent, when, from, to, note). Staff may set **Confirmed (order placed)**; the agent may set it only when the commercial record confirms an order, never from customer intent alone (section 2.2, FR-QT-3). **[Decision OQ-B20]** | P0 |
 | FR-LEAD-4 | When a lead becomes **Rejected / lost**, the system MUST store a summary of the conversation and the customer's sentiment, drafted by the agent and editable by staff (edits audited), instead of a mandatory reason pick-list. | P0 |
 | FR-LEAD-5 | **Customer behaviour:** the system MUST count each customer's enquiries (leads), conversions (Confirmed leads) and price questions, and MUST label a customer **"price checker"** when they often ask prices but rarely buy, using a configurable rule (thresholds in OQ-B21). Counts MUST trace to individual leads. The measures are used to track trust in products. | P0 |
 | FR-LEAD-6 | **Multi-platform hot flag:** a customer seen on two or more platforms (confirmed identities only, FR-ID-1/2) MUST be flagged **hot** and sales MUST be notified (FR-HAND-5). Notifications MUST be capped to avoid flooding (cap in OQ-B21). The agent keeps the conversation going until a person takes over (FR-HAND-4). This flag is separate from the hot/warm/cold score (FR-SCORE-1, OQ-B07). | P0 |
@@ -493,8 +493,8 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | A11 | Exit test | Representative leads with history, approved content and workflow definitions exported in documented formats. |
 | A12 | AI evaluation | Golden Hindi/Hinglish/English sets (including objections and adversarial prompts) pass agreed thresholds before release. |
 | A13 | Load and failure | Expected growth and burst traffic tested against targets agreed in discovery. |
-| A14 | Identity and returning customers | Exact phone/email/handle match attaches to the existing customer; a name-only match goes to review and shares no context; a merge can be undone with history intact; a message after Confirmed/Rejected creates a new lead under the same customer and leaves the closed lead closed. |
-| A15 | Leads list and status | Tabs and every filter (status, source platform, contact channel, date range, assigned salesperson, name/phone search) return the right leads; agent and staff status changes appear in history; leaving Opted out does not lift suppression; a rejected lead has an editable summary and sentiment. |
+| A14 | Identity and returning customers | Exact phone/email/handle match attaches to the existing customer; a name-only match goes to review and shares no context; a merge can be undone with history intact; a message after Confirmed, Rejected or Opted out creates a new lead under the same customer and leaves the closed lead closed; an opted-out lead remains suppressed until the consent workflow lifts suppression. |
+| A15 | Leads list and status | Tabs and every filter (status, source platform, contact channel, date range, assigned salesperson, name/phone search) return the right leads; Not reachable appears in Open, while Opted out appears only via its status filter; agent and staff status changes appear in history; only staff or a confirmed commercial record can set Confirmed; an opted-out customer's later message creates a new lead without lifting suppression; a rejected lead has an editable summary and sentiment. |
 | A16 | Channel selection | Replies go on the inbound channel; agent-started contact uses the preferred channel, else WhatsApp > Phone call > Email > Instagram messages, skipping non-permitted channels; a channel switch happens only after the customer agrees. |
 | A17 | Staff-handled LinkedIn lead | Staff add a lead with a LinkedIn URL and pasted chat; it matches the right customer and shows in the timeline; a manager assigns it; the salesperson is reminded on the follow-up date; no LinkedIn automation exists. |
 | *P1+* | Booking, voice, quotation, ERP | Slot conflict yields at most one confirmed booking and no false confirmation; real call/transfer tests in the target market; "ready to order" alerts sales without counting revenue; sync is auditable, recoverable and duplicate-free. |
@@ -522,7 +522,7 @@ n8n: notifications, integration glue, non-critical scheduled processes
 
 ## 14. Open decisions (with recommended defaults)
 
-> **Tracked in [Open_Questions.md](./Open_Questions.md)** (items below are OQ-B01 to OQ-B16; OQ-B17 to OQ-B22 were added later; foundation, architecture and security questions are OQ-A01 to OQ-A18). **When a question is resolved, this document MUST be updated** in the sections listed against that question, and the [Foundation stories](./Foundation_Stories.md) updated to match. The `requirements-steward` agent and `resolve-open-questions` skill (in `.github/`) automate this.
+> **Tracked in [Open_Questions.md](./Open_Questions.md)** (items below include OQ-B01 to OQ-B16 and later decisions; foundation, architecture and security questions are OQ-A01 to OQ-A18). **When a question is resolved, this document MUST be updated** in the sections listed against that question, and the [Foundation stories](./Foundation_Stories.md) updated to match. The `requirements-steward` agent and `resolve-open-questions` skill (in `.github/`) automate this.
 
 | # | Decision | Recommended default |
 |---|---|---|
@@ -543,6 +543,7 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | 15 | Recording/transcription policy and retention | No recording until approved. |
 | 16 | Language scope beyond Hindi/English | ✅ **Resolved — [OQ-B16](./Open_Questions.md):** Hindi and English only for now; other languages (e.g., Arabic) later. The reviewer is still to be named ([OQ-B17](./Open_Questions.md)). |
 | 17 | Customer identity matching | ✅ **Resolved — [OQ-B22](./Open_Questions.md):** exact matches between distinct records require staff review; repeat messages from the same channel identity continue that conversation and active lead. No cross-channel context before confirmation. |
+| 18 | Lead status edge cases | ✅ **Defaulted — [OQ-B20](./Open_Questions.md):** Not reachable is in Open; Opted out appears only by status filter; staff or a confirmed commercial record may set Confirmed; a new message after Opted out creates a new lead while suppression remains until the consent workflow lifts it. |
 
 ## 15. Traceability to sources
 
@@ -588,3 +589,4 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | 2026-12-14 | Local-development focus; Azure and Azure AI Foundry chosen; WhatsApp first channel with local simulator (new FR-CH-9); Hindi/English only; deferred foundation questions use provisional defaults. | OQ-A01, A06, A08, B03, B16 (A09 interim) | Header, 5.4, 5.5, 8.1, 8.5 (new), 9.1, 9.4, 13, 14, 18 |
 | 2026-12-22 | Lead management agreed with the product owner: customer → many leads; lead status mapped to the lifecycle (new 4.2); exact-match auto-merge, name-only to review, reversible merges (FR-ID-1–3 revised, FR-ID-3 now P0; new FR-ID-4, 5); consent and channel switch (new FR-CON-6, 7); LinkedIn staff-handled, channel selection and preferred-channel override (new FR-CH-10–12); cross-channel context for confirmed identities (new FR-AGT-8); new section 5.15 (FR-LEAD-1–9: list and filters, statuses, history, rejection summary and sentiment, price checker, multi-platform hot flag, manual leads, assignment, reminders); source order; accepted risk for shared phone numbers; new acceptance A14–A17. Raised OQ-B18 to B21. | — (new OQ-B18–B21 raised) | 1, 3, 4, 4.2 (new), 5.1–5.5, 5.9, 5.15 (new), 8.1, 9.1, 9.2, 11, 12, 13, 14, 15, 18 |
 | 2026-12-22 | Resolved customer identity matching: exact identifiers between distinct records are candidates for staff review, not automatic merges; same-channel messages continue their existing conversation and active lead, while pending candidates share no cross-channel context. | OQ-B22 | 4, 5.2, 5.5, 13, 14, 18 |
+| 2026-12-22 | Defaulted lead-status edge cases: tab/filter placement, authority for Confirmed status, and new-lead behavior after an opted-out customer writes again without lifting suppression. | OQ-B20 | 4, 4.2, 5.2, 5.15, 12, 14, 18 |

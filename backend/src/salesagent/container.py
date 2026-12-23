@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from salesagent.config import Settings
 from salesagent.conversation_flow import ConversationFlow
@@ -19,3 +21,4 @@ class Container:
     catalogue: Catalogue
     profiles: ProfileStore
     voice_agent: VoicePublisher
+    clock: Callable[[], datetime]
