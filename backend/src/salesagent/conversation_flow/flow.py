@@ -29,7 +29,7 @@ from salesagent.conversation_flow.followups import (
 )
 from salesagent.dispatcher import Dispatcher
 from salesagent.llm_gateway import SpokenAudio, VoiceGateway, spoken_text
-from salesagent.persistence import Database, Migration
+from salesagent.persistence import Database, DbConnection, Migration
 
 SCHEMA = (
     """
@@ -104,7 +104,7 @@ class VoiceTurnResult:
     audio: SpokenAudio
 
 
-def _ensure_conversation(conn: sqlite3.Connection, lead_id: int, channel: str, now: str) -> int:
+def _ensure_conversation(conn: DbConnection, lead_id: int, channel: str, now: str) -> int:
     conn.execute(
         "INSERT OR IGNORE INTO conversation (lead_id, channel, created_at) VALUES (?, ?, ?)",
         (lead_id, channel, now),
@@ -113,7 +113,7 @@ def _ensure_conversation(conn: sqlite3.Connection, lead_id: int, channel: str, n
     return int(row["id"])
 
 
-def _customer_has_been_answered(conn: sqlite3.Connection, conversation_id: int) -> bool:
+def _customer_has_been_answered(conn: DbConnection, conversation_id: int) -> bool:
     """True once at least one of our replies has really reached the customer."""
     row = conn.execute(
         "SELECT 1 FROM message WHERE conversation_id = ? AND direction = 'out' "
@@ -444,7 +444,7 @@ class ConversationFlow:
 
     def _wait_for_staff(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         conversation_id: int,
         inbound_id: int,
         mode: ownership.Mode,
@@ -549,7 +549,7 @@ class ConversationFlow:
         return self._deliver(message_id)
 
     @staticmethod
-    def _lead_of(conn: sqlite3.Connection, conversation_id: int) -> int:
+    def _lead_of(conn: DbConnection, conversation_id: int) -> int:
         row = conn.execute(
             "SELECT lead_id FROM conversation WHERE id = ?", (conversation_id,)
         ).fetchone()
@@ -809,7 +809,7 @@ class ConversationFlow:
 
     def _followup_skip_reason(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         entry: scheduler.Entry,
         row: sqlite3.Row | None,
         latest_inbound: int | None,
@@ -846,7 +846,7 @@ class ConversationFlow:
                 )
 
 
-def list_conversations(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+def list_conversations(conn: DbConnection, limit: int = 50) -> list[dict[str, Any]]:
     """Newest activity first. Phone numbers are masked; the last message is cut short."""
     rows = conn.execute(
         "SELECT c.id, c.channel, l.phone, l.name, "
@@ -873,7 +873,7 @@ def list_conversations(conn: sqlite3.Connection, limit: int = 50) -> list[dict[s
     ]
 
 
-def conversation_detail(conn: sqlite3.Connection, conversation_id: int) -> dict[str, Any] | None:
+def conversation_detail(conn: DbConnection, conversation_id: int) -> dict[str, Any] | None:
     head = conn.execute(
         "SELECT c.id, c.lead_id, c.channel, c.owner, c.owner_staff, c.owner_since, l.phone, "
         "l.name FROM conversation c JOIN lead l ON l.id = c.lead_id WHERE c.id = ?",

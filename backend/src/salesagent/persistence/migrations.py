@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+from salesagent.persistence.dialect import POSTGRES_COMPAT_SQL, translate_ddl
 
 BOOKKEEPING = """
 CREATE TABLE IF NOT EXISTS schema_migration (
@@ -84,14 +87,14 @@ def statements(sql: str) -> list[str]:
     return found
 
 
-def _applied(conn: sqlite3.Connection, module: str) -> dict[int, str]:
+def _applied(conn: Any, module: str) -> dict[int, str]:
     rows = conn.execute(
         "SELECT version, checksum FROM schema_migration WHERE module = ?", (module,)
     ).fetchall()
     return {int(r["version"]): str(r["checksum"]) for r in rows}
 
 
-def _pending(conn: sqlite3.Connection, modules: list[ModuleSchema]) -> list[tuple[str, Migration]]:
+def _pending(conn: Any, modules: list[ModuleSchema]) -> list[tuple[str, Migration]]:
     pending: list[tuple[str, Migration]] = []
     for module in modules:
         steps = module.steps()
@@ -167,20 +170,53 @@ def status(path: str, modules: Iterable[ModuleSchema]) -> list[dict[str, object]
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute(BOOKKEEPING)
-        rows: list[dict[str, object]] = []
-        for module in modules:
-            applied = _applied(conn, module.name)
-            rows.append(
-                {
-                    "module": module.name,
-                    "database": max(applied, default=0),
-                    "code": len(module.steps()),
-                }
-            )
-        return rows
+        return status_connection(conn, modules)
     finally:
         conn.close()
+
+
+def migrate_postgres(
+    transaction_factory: Callable[[], Any], modules: Iterable[ModuleSchema]
+) -> list[str]:
+    """Applies missing migrations on PostgreSQL, one transaction per migration step."""
+    wanted = list(modules)
+    with transaction_factory() as conn:
+        conn.execute(POSTGRES_COMPAT_SQL)
+        for stmt in statements(BOOKKEEPING):
+            conn.execute(stmt)
+        pending = _pending(conn, wanted)
+    if not pending:
+        return []
+    done: list[str] = []
+    for module_name, step in pending:
+        with transaction_factory() as conn:
+            for statement in statements(step.sql):
+                for pg_stmt in translate_ddl(statement):
+                    conn.execute(pg_stmt)
+            conn.execute(
+                "INSERT INTO schema_migration (module, version, description, checksum, applied_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (module_name, step.version, step.description, _checksum(step.sql), _now()),
+            )
+        done.append(f"{module_name} v{step.version}: {step.description}")
+    return done
+
+
+def status_connection(conn: Any, modules: Iterable[ModuleSchema]) -> list[dict[str, object]]:
+    """One row per module using an already-open SQLite or PostgreSQL connection."""
+    for stmt in statements(BOOKKEEPING):
+        conn.execute(stmt)
+    rows: list[dict[str, object]] = []
+    for module in modules:
+        applied = _applied(conn, module.name)
+        rows.append(
+            {
+                "module": module.name,
+                "database": max(applied, default=0),
+                "code": len(module.steps()),
+            }
+        )
+    return rows
 
 
 def _now() -> str:

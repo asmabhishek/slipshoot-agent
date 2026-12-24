@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import sqlite3
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -17,6 +16,7 @@ from salesagent.contact_policy.suppression import (
 )
 from salesagent.contact_policy.switches import SWITCH_SCHEMA, engaged_scope
 from salesagent.contact_policy.templates import TemplateRegistry, TemplateUse
+from salesagent.persistence import DbConnection
 
 SCHEMA = (
     """
@@ -118,7 +118,7 @@ class PolicyEngine:
 
     def evaluate(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         channel: str,
         to: str,
         last_inbound_at: datetime | None,
@@ -168,7 +168,7 @@ class PolicyEngine:
 
     def decide(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         channel: str,
         to: str,
         body: str,

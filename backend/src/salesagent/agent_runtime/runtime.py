@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 import re
-import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -41,6 +40,7 @@ from salesagent.llm_gateway import (
     Understanding,
     UnderstandRequest,
 )
+from salesagent.persistence import DbConnection
 
 __all__ = [
     "CART_STEPS",
@@ -64,12 +64,12 @@ class Cover:
     back: datetime | None = None  # when they are expected back, if known
 
 
-def conversation_step(conn: sqlite3.Connection, conversation_id: int) -> str:
+def conversation_step(conn: DbConnection, conversation_id: int) -> str:
     """Where the conversation is in the order flow, for read-only views."""
     return load_state(conn, conversation_id).step
 
 
-def cart_changed_by_staff(conn: sqlite3.Connection, conversation_id: int) -> None:
+def cart_changed_by_staff(conn: DbConnection, conversation_id: int) -> None:
     """A person changed the cart: a YES must not confirm terms the customer has not seen."""
     state = load_state(conn, conversation_id)
     if state.step == "awaiting_confirmation":
@@ -105,7 +105,7 @@ class ChatOffer:
     quote: str
 
 
-def chat_offer(conn: sqlite3.Connection, conversation_id: int, lead_id: int) -> ChatOffer | None:
+def chat_offer(conn: DbConnection, conversation_id: int, lead_id: int) -> ChatOffer | None:
     """The latest salesperson message offering a discount since the customer's last confirmed
     order. Older offers belonged to that order."""
     row = conn.execute(
@@ -187,7 +187,7 @@ class _Turn:
     state: AgentState
     tools: ToolBox
     lead_id: int
-    conn: sqlite3.Connection
+    conn: DbConnection
     step_before: Step
     pending_in: NumberedOptions | None
     replies: Replies
@@ -229,7 +229,7 @@ class AgentRuntime:
 
     def request_for(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         conversation_id: int,
         text: str,
         history: tuple[tuple[Speaker, str], ...] = (),
@@ -284,7 +284,7 @@ class AgentRuntime:
         return self._llm.understand(request)
 
     def followup_text(
-        self, conn: sqlite3.Connection, conversation_id: int, lead_id: int, stage: int
+        self, conn: DbConnection, conversation_id: int, lead_id: int, stage: int
     ) -> FollowupContent | None:
         """A cart reminder in the customer's language, or None if there is nothing to remind about.
 
@@ -313,7 +313,7 @@ class AgentRuntime:
 
     def handle(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         *,
         conversation_id: int,
         lead_id: int,
@@ -399,7 +399,7 @@ class AgentRuntime:
 
     def _handle_image(
         self,
-        conn: sqlite3.Connection,
+        conn: DbConnection,
         state: AgentState,
         lead_id: int,
         conversation_id: int,

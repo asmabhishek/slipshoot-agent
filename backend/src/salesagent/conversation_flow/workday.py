@@ -13,6 +13,7 @@ from typing import Any
 from salesagent import lead_core
 from salesagent.conversation_flow.leads import VISIBLE_TO
 from salesagent.conversation_flow.reporting import STAGES
+from salesagent.persistence import DbConnection
 
 # A reply normally takes seconds. After this long, somebody should look.
 UNANSWERED_AFTER = timedelta(minutes=2)
@@ -80,7 +81,7 @@ def _need(row: sqlite3.Row, now: datetime) -> dict[str, Any] | None:
 
 
 def _activity(
-    conn: sqlite3.Connection, lead_ids: list[int], since: datetime
+    conn: DbConnection, lead_ids: list[int], since: datetime
 ) -> dict[int, dict[str, Any]]:
     """What happened on each lead after ``since``. Leads with nothing new are left out."""
     wanted = set(lead_ids)
@@ -149,7 +150,7 @@ def _activity(
 
 
 def workday(
-    conn: sqlite3.Connection, visible_to: str | None, since: datetime, now: datetime
+    conn: DbConnection, visible_to: str | None, since: datetime, now: datetime
 ) -> dict[str, Any]:
     """``visible_to`` limits the view to one salesperson's leads plus customers nobody has yet."""
     where, params = (f" WHERE {VISIBLE_TO}", (visible_to,)) if visible_to else ("", ())

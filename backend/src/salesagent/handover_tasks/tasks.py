@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
 from salesagent import audit
-from salesagent.persistence import Migration
+from salesagent.persistence import DbConnection, Migration
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task (
@@ -49,7 +48,7 @@ CREATE TABLE staff_presence (
 )
 
 
-def finish_open(conn: sqlite3.Connection, lead_id: int, kind: str, by: str) -> int:
+def finish_open(conn: DbConnection, lead_id: int, kind: str, by: str) -> int:
     """Closes every open task of one kind for a lead, e.g. a handover once someone takes over."""
     rows = conn.execute(
         "SELECT id FROM task WHERE lead_id = ? AND kind = ? AND status = 'open'", (lead_id, kind)
@@ -59,7 +58,7 @@ def finish_open(conn: sqlite3.Connection, lead_id: int, kind: str, by: str) -> i
     return len(rows)
 
 
-def create_task(conn: sqlite3.Connection, lead_id: int, kind: str, reason: str) -> int:
+def create_task(conn: DbConnection, lead_id: int, kind: str, reason: str) -> int:
     """Opens a task for a person, unless one of the same kind is already open for the lead."""
     existing = conn.execute(
         "SELECT id FROM task WHERE lead_id = ? AND kind = ? AND status = 'open'", (lead_id, kind)
@@ -73,7 +72,7 @@ def create_task(conn: sqlite3.Connection, lead_id: int, kind: str, reason: str) 
     return int(cursor.lastrowid or 0)
 
 
-def open_tasks(conn: sqlite3.Connection, lead_id: int) -> list[dict[str, Any]]:
+def open_tasks(conn: DbConnection, lead_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT id, kind, reason, created_at FROM task WHERE lead_id = ? AND status = 'open' "
         "ORDER BY id",
@@ -82,14 +81,14 @@ def open_tasks(conn: sqlite3.Connection, lead_id: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def task_lead_id(conn: sqlite3.Connection, task_id: int) -> int:
+def task_lead_id(conn: DbConnection, task_id: int) -> int:
     row = conn.execute("SELECT lead_id FROM task WHERE id = ?", (task_id,)).fetchone()
     if row is None:
         raise LookupError(f"No task {task_id}")
     return int(row["lead_id"])
 
 
-def finish_task(conn: sqlite3.Connection, task_id: int, by: str) -> None:
+def finish_task(conn: DbConnection, task_id: int, by: str) -> None:
     """Closes a task. Finishing one that is already done changes nothing."""
     task_lead_id(conn, task_id)
     done = conn.execute(
@@ -101,15 +100,17 @@ def finish_task(conn: sqlite3.Connection, task_id: int, by: str) -> None:
         audit.record(conn, by, "task.done", f"task:{task_id}")
 
 
-def seen_at(conn: sqlite3.Connection, user_id: str) -> datetime | None:
+def seen_at(conn: DbConnection, user_id: str) -> datetime | None:
     row = conn.execute("SELECT seen_at FROM staff_seen WHERE user_id = ?", (user_id,)).fetchone()
     return datetime.fromisoformat(row["seen_at"]) if row else None
 
 
-def mark_seen(conn: sqlite3.Connection, user_id: str, up_to: datetime) -> None:
+def mark_seen(conn: DbConnection, user_id: str, up_to: datetime) -> None:
     """Remembers how far a person has read. It never moves backward."""
     conn.execute(
         "INSERT INTO staff_seen (user_id, seen_at) VALUES (?, ?) "
-        "ON CONFLICT (user_id) DO UPDATE SET seen_at = MAX(seen_at, excluded.seen_at)",
+        "ON CONFLICT (user_id) DO UPDATE SET seen_at = "
+        "CASE WHEN staff_seen.seen_at >= excluded.seen_at "
+        "THEN staff_seen.seen_at ELSE excluded.seen_at END",
         (user_id, up_to.astimezone(UTC).isoformat(timespec="microseconds")),
     )

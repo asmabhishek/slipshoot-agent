@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime
+
+from salesagent.persistence import DbConnection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit_event (
@@ -20,7 +21,7 @@ BEGIN SELECT RAISE(ABORT, 'audit_event is append-only'); END;
 
 
 def record(
-    conn: sqlite3.Connection, actor: str, action: str, subject: str, detail: str = ""
+    conn: DbConnection, actor: str, action: str, subject: str, detail: str = ""
 ) -> None:
     """Who did what to which subject. Never put message text or contact details in ``detail``."""
     conn.execute(
@@ -29,7 +30,7 @@ def record(
     )
 
 
-def recent(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, str]]:
+def recent(conn: DbConnection, limit: int = 50) -> list[dict[str, str]]:
     rows = conn.execute(
         "SELECT at, actor, action, subject, detail FROM audit_event ORDER BY id DESC LIMIT ?",
         (limit,),

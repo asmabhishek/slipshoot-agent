@@ -8,7 +8,7 @@ from typing import Any
 
 from salesagent.observability import current_id, new_id
 from salesagent.outbox_queue import enqueue
-from salesagent.persistence import Database
+from salesagent.persistence import Database, DbConnection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schedule_entry (
@@ -62,7 +62,7 @@ def _entry(row: sqlite3.Row) -> Entry:
 
 
 def schedule(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     kind: str,
     subject: str,
     dedupe_key: str,
@@ -86,7 +86,7 @@ def schedule(
 
 
 def cancel_pending(
-    conn: sqlite3.Connection, kind: str, subject: str, reason: str, now: datetime
+    conn: DbConnection, kind: str, subject: str, reason: str, now: datetime
 ) -> int:
     cursor = conn.execute(
         "UPDATE schedule_entry SET status = 'cancelled', result = ?, updated_at = ? "
@@ -96,13 +96,13 @@ def cancel_pending(
     return cursor.rowcount
 
 
-def get(conn: sqlite3.Connection, entry_id: int) -> Entry | None:
+def get(conn: DbConnection, entry_id: int) -> Entry | None:
     row = conn.execute("SELECT * FROM schedule_entry WHERE id = ?", (entry_id,)).fetchone()
     return _entry(row) if row else None
 
 
 def finish(
-    conn: sqlite3.Connection, entry_id: int, status: str, result: str, now: datetime
+    conn: DbConnection, entry_id: int, status: str, result: str, now: datetime
 ) -> None:
     """status: done, skipped or cancelled; result says why."""
     conn.execute(
@@ -111,7 +111,7 @@ def finish(
     )
 
 
-def reschedule(conn: sqlite3.Connection, entry_id: int, due_at: datetime, now: datetime) -> None:
+def reschedule(conn: DbConnection, entry_id: int, due_at: datetime, now: datetime) -> None:
     conn.execute(
         "UPDATE schedule_entry SET status = 'pending', due_at = ?, updated_at = ? WHERE id = ?",
         (_iso(due_at), _iso(now), entry_id),
@@ -158,7 +158,7 @@ def tick(db: Database, now: datetime, max_per_minute: int) -> int:
 
 
 def list_entries(
-    conn: sqlite3.Connection, limit: int = 50, include_cancelled: bool = False
+    conn: DbConnection, limit: int = 50, include_cancelled: bool = False
 ) -> list[dict[str, Any]]:
     """Entries still waiting come first, soonest due first; then outcomes, newest first.
 
@@ -176,7 +176,7 @@ def list_entries(
     return [dict(row) for row in rows]
 
 
-def status_counts(conn: sqlite3.Connection) -> dict[str, int]:
+def status_counts(conn: DbConnection) -> dict[str, int]:
     rows = conn.execute(
         "SELECT status, COUNT(*) AS n FROM schedule_entry GROUP BY status"
     ).fetchall()

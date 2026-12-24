@@ -7,12 +7,11 @@ made by a person is not silently undone.
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime
 from typing import Literal, get_args
 
 from salesagent import audit
-from salesagent.persistence import Migration
+from salesagent.persistence import DbConnection, Migration
 
 LeadStatus = Literal[
     "new",
@@ -161,7 +160,7 @@ AgentEvent = Literal["replied", "showed_interest", "order_confirmed", "opted_out
                      "reminder_sent"]  # fmt: skip
 
 
-def current_status(conn: sqlite3.Connection, lead_id: int) -> str:
+def current_status(conn: DbConnection, lead_id: int) -> str:
     row = conn.execute("SELECT status FROM lead WHERE id = ?", (lead_id,)).fetchone()
     if row is None:
         raise LookupError(f"No lead {lead_id}")
@@ -186,7 +185,7 @@ def _next_for_agent(current: str, event: AgentEvent) -> str:
 
 
 def _change(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     lead_id: int,
     before: str,
     after: str,
@@ -207,7 +206,7 @@ def _change(
 
 
 def agent_update(
-    conn: sqlite3.Connection, lead_id: int, events: list[AgentEvent], now: datetime | None = None
+    conn: DbConnection, lead_id: int, events: list[AgentEvent], now: datetime | None = None
 ) -> str:
     """Applies what happened in one agent turn. Returns the status afterwards."""
     before = current_status(conn, lead_id)
@@ -220,7 +219,7 @@ def agent_update(
 
 
 def staff_update(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     lead_id: int,
     status: str,
     by: str,
@@ -239,7 +238,7 @@ def staff_update(
     return status
 
 
-def assign(conn: sqlite3.Connection, lead_id: int, assignee: str | None, by: str) -> str | None:
+def assign(conn: DbConnection, lead_id: int, assignee: str | None, by: str) -> str | None:
     current_status(conn, lead_id)  # raises LookupError for an unknown lead
     name = (assignee or "").strip()[:MAX_ASSIGNEE] or None
     conn.execute(
@@ -250,7 +249,7 @@ def assign(conn: sqlite3.Connection, lead_id: int, assignee: str | None, by: str
     return name
 
 
-def status_history(conn: sqlite3.Connection, lead_id: int) -> list[dict[str, str | None]]:
+def status_history(conn: DbConnection, lead_id: int) -> list[dict[str, str | None]]:
     rows = conn.execute(
         "SELECT from_status, to_status, changed_by, note, changed_at FROM lead_status_change "
         "WHERE lead_id = ? ORDER BY id DESC",

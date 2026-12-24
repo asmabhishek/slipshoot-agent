@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     env: Literal["local", "staging", "production"] = "local"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     database_url: str = "sqlite:///./data/salesagent.db"
+    # "password" uses credentials in database_url (or local SQLite); "entra" acquires a fresh
+    # Microsoft Entra access token for Azure Database for PostgreSQL Flexible Server.
+    database_auth: Literal["password", "entra"] = "password"
     default_timezone: str = "Asia/Kolkata"
     catalogue_path: Path = (
         Path(__file__).resolve().parents[2] / "catalogue" / "decor_catalogue.json"

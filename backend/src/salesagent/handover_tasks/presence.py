@@ -6,11 +6,12 @@ Keyed by the staff name, the same string a lead's ``assigned_to`` and a chat's o
 from __future__ import annotations
 
 import re
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
+
+from salesagent.persistence import DbConnection
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DEFAULT_DAYS = DAYS[:6]
@@ -79,7 +80,7 @@ class Presence:
         }
 
 
-def get_presence(conn: sqlite3.Connection, staff: str, timezone: str) -> Presence:
+def get_presence(conn: DbConnection, staff: str, timezone: str) -> Presence:
     row = conn.execute("SELECT * FROM staff_presence WHERE staff = ?", (staff,)).fetchone()
     if row is None:
         return Presence(staff, DEFAULT_DAYS, DEFAULT_START, DEFAULT_END, None, timezone)
@@ -88,7 +89,7 @@ def get_presence(conn: sqlite3.Connection, staff: str, timezone: str) -> Presenc
     return Presence(staff, days, row["work_start"], row["work_end"], until, timezone)
 
 
-def _save(conn: sqlite3.Connection, p: Presence, now: datetime) -> None:
+def _save(conn: DbConnection, p: Presence, now: datetime) -> None:
     conn.execute(
         "INSERT INTO staff_presence (staff, days, work_start, work_end, meeting_until, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (staff) DO UPDATE SET days = excluded.days, "
@@ -107,7 +108,7 @@ def _save(conn: sqlite3.Connection, p: Presence, now: datetime) -> None:
 
 
 def set_hours(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     staff: str,
     days: list[str],
     start: str,
@@ -127,7 +128,7 @@ def set_hours(
 
 
 def set_meeting(
-    conn: sqlite3.Connection, staff: str, until: datetime | None, timezone: str, now: datetime
+    conn: DbConnection, staff: str, until: datetime | None, timezone: str, now: datetime
 ) -> Presence:
     """``until`` None ends the meeting. A meeting is short-lived: it ends by itself."""
     if until is not None and not now < until <= now + MAX_MEETING:

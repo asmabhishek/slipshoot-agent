@@ -10,6 +10,7 @@ from salesagent.lead_core.validation import (
     plausible_address,
     valid_indian_pincode,
 )
+from salesagent.persistence import DbConnection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lead (
@@ -73,7 +74,7 @@ def mask_phone(phone: str) -> str:
 
 
 def upsert_whatsapp_lead(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     phone: str,
     profile_name: str | None,
     referral: dict[str, Any] | None,
@@ -146,12 +147,12 @@ def upsert_whatsapp_lead(
     return _lead(conn.execute("SELECT * FROM lead WHERE id = ?", (lead_id,)).fetchone()), True
 
 
-def get_lead(conn: sqlite3.Connection, lead_id: int) -> Lead:
+def get_lead(conn: DbConnection, lead_id: int) -> Lead:
     return _lead(conn.execute("SELECT * FROM lead WHERE id = ?", (lead_id,)).fetchone())
 
 
 def update_details(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     lead_id: int,
     name: str | None = None,
     address: str | None = None,

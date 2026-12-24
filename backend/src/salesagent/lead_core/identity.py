@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from salesagent import audit
 from salesagent.lead_core.leads import mask_phone
+from salesagent.persistence import DbConnection
 
 ReviewDecision = Literal["confirm", "separate"]
 
 
-def _root_customer(conn: sqlite3.Connection, customer_id: int) -> int:
+def _root_customer(conn: DbConnection, customer_id: int) -> int:
     current = customer_id
     seen: set[int] = set()
     while current not in seen:
@@ -28,11 +28,11 @@ def _root_customer(conn: sqlite3.Connection, customer_id: int) -> int:
     raise ValueError("Customer merge cycle detected")
 
 
-def customer_root_id(conn: sqlite3.Connection, customer_id: int) -> int:
+def customer_root_id(conn: DbConnection, customer_id: int) -> int:
     return _root_customer(conn, customer_id)
 
 
-def list_identity_reviews(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def list_identity_reviews(conn: DbConnection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT r.id, r.lead_id, r.identity_type, r.channel, r.normalized_value, r.created_at,
@@ -83,7 +83,7 @@ def list_identity_reviews(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
-def list_customer_merges(conn: sqlite3.Connection, customer_id: int) -> list[dict[str, Any]]:
+def list_customer_merges(conn: DbConnection, customer_id: int) -> list[dict[str, Any]]:
     root_id = _root_customer(conn, customer_id)
     rows = conn.execute(
         """
@@ -105,7 +105,7 @@ def list_customer_merges(conn: sqlite3.Connection, customer_id: int) -> list[dic
 
 
 def decide_identity_review(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     review_id: int,
     decision: ReviewDecision,
     by: str,
@@ -154,7 +154,7 @@ def decide_identity_review(
 
 
 def split_customer_merge(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     merge_id: int,
     by: str,
     now: datetime | None = None,

@@ -77,7 +77,7 @@ def create_app(
     channel adapters, the model, the time and Foundry; otherwise they are built from settings."""
     settings = settings or get_settings()
     observability.configure_logging(settings.log_level)
-    db = Database(settings.database_url)
+    db = Database(settings.database_url, auth=settings.database_auth)
     applied = db.migrate(MODULES)
     if applied:
         logger.info("database migrated: %s", "; ".join(applied))

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from salesagent import contact_policy, scheduler
 from salesagent.agent_runtime import CART_STEPS, AgentReply
+from salesagent.persistence import DbConnection
 
 CART_FOLLOWUP = "cart_followup"
 
@@ -28,7 +28,7 @@ class FollowupConfig:
 
 
 def plan_followups(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     config: FollowupConfig,
     conversation_id: int,
     phone: str,

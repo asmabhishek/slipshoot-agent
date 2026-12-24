@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from salesagent import audit
+from salesagent.persistence import DbConnection
 
 SWITCH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS kill_switch (
@@ -37,7 +37,7 @@ def channel_scope(channel: str) -> str:
 
 
 def set_switch(
-    conn: sqlite3.Connection, scope: str, engaged: bool, actor: str, reason: str
+    conn: DbConnection, scope: str, engaged: bool, actor: str, reason: str
 ) -> Switch:
     """Engages or releases a switch, recording who and why. Takes effect on the next send."""
     if not _SCOPE.match(scope):
@@ -59,7 +59,7 @@ def set_switch(
     return Switch(scope, engaged, reason.strip()[:200], actor, now)
 
 
-def list_switches(conn: sqlite3.Connection) -> list[Switch]:
+def list_switches(conn: DbConnection) -> list[Switch]:
     rows = conn.execute("SELECT * FROM kill_switch ORDER BY scope").fetchall()
     return [
         Switch(r["scope"], bool(r["engaged"]), r["reason"], r["changed_by"], r["changed_at"])
@@ -67,7 +67,7 @@ def list_switches(conn: sqlite3.Connection) -> list[Switch]:
     ]
 
 
-def engaged_scope(conn: sqlite3.Connection, channel: str) -> str | None:
+def engaged_scope(conn: DbConnection, channel: str) -> str | None:
     """The first engaged switch that covers this channel, global first."""
     row = conn.execute(
         "SELECT scope FROM kill_switch WHERE engaged = 1 AND scope IN (?, ?) "

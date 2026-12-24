@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, Literal, TypedDict
 
 from salesagent import lead_core
+from salesagent.persistence import DbConnection
 
 Period = Literal["today", "7d", "30d"]
 STAGES = ("new", "contacted", "interested", "waiting", "confirmed")
@@ -43,7 +43,7 @@ def _metrics(events: list[tuple[str, datetime, float]]) -> dict[str, int | float
 
 
 def team_overview(
-    conn: sqlite3.Connection, now: datetime, period: Period, salespeople: list[str]
+    conn: DbConnection, now: datetime, period: Period, salespeople: list[str]
 ) -> dict[str, Any]:
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     now = now.astimezone(UTC)

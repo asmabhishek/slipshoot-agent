@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -11,6 +10,7 @@ from typing import Any, Literal
 from salesagent import audit
 from salesagent.observability import current_id
 from salesagent.outbox_queue import enqueue
+from salesagent.persistence import DbConnection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS raw_event (
@@ -55,7 +55,7 @@ def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
     return hmac.compare_digest(expected, header.removeprefix("sha256="))
 
 
-def _quarantine(conn: sqlite3.Connection, reason: str, body: bytes, keep_payload: bool) -> None:
+def _quarantine(conn: DbConnection, reason: str, body: bytes, keep_payload: bool) -> None:
     # Unauthenticated bodies are never stored: only a hash and size, for diagnosis.
     conn.execute(
         "INSERT INTO quarantine (provider, reason, body_sha256, body_size, payload, received_at) "
@@ -102,7 +102,7 @@ def _events(payload: Any) -> list[tuple[str, dict[str, Any]]]:
 
 
 def capture_whatsapp(
-    conn: sqlite3.Connection, body: bytes, signature: str | None, app_secret: str
+    conn: DbConnection, body: bytes, signature: str | None, app_secret: str
 ) -> CaptureResult:
     """Verifies, persists and enqueues. Rejected requests are quarantined, never raised, so the
     caller can commit the quarantine record and still answer with an error."""
@@ -117,7 +117,7 @@ def capture_whatsapp(
     return _store(conn, events)
 
 
-def _store(conn: sqlite3.Connection, events: list[tuple[str, dict[str, Any]]]) -> CaptureResult:
+def _store(conn: DbConnection, events: list[tuple[str, dict[str, Any]]]) -> CaptureResult:
     """Persists events and enqueues one job per new event, in the caller's transaction."""
     accepted = 0
     for key, event in events:
@@ -133,7 +133,7 @@ def _store(conn: sqlite3.Connection, events: list[tuple[str, dict[str, Any]]]) -
     return CaptureResult(accepted=accepted, duplicates=len(events) - accepted)
 
 
-def list_quarantine(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+def list_quarantine(conn: DbConnection, limit: int = 50) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT id, reason, body_size, received_at, payload IS NOT NULL AS has_body "
         "FROM quarantine ORDER BY id DESC LIMIT ?",
@@ -151,7 +151,7 @@ def list_quarantine(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str,
     ]
 
 
-def replay_quarantined(conn: sqlite3.Connection, quarantine_id: int, actor: str) -> CaptureResult:
+def replay_quarantined(conn: DbConnection, quarantine_id: int, actor: str) -> CaptureResult:
     """Re-parses an authentic but malformed event, e.g. after a parser fix.
 
     Events rejected for a bad signature were never stored, so they cannot be replayed.
@@ -182,7 +182,7 @@ def replay_quarantined(conn: sqlite3.Connection, quarantine_id: int, actor: str)
     return result
 
 
-def get_raw_event(conn: sqlite3.Connection, raw_event_id: int) -> dict[str, Any]:
+def get_raw_event(conn: DbConnection, raw_event_id: int) -> dict[str, Any]:
     row = conn.execute("SELECT payload FROM raw_event WHERE id = ?", (raw_event_id,)).fetchone()
     if row is None:
         raise LookupError(f"raw_event {raw_event_id} not found")

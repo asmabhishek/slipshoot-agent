@@ -9,13 +9,13 @@ makes the agent the owner again.
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
 from salesagent import handover_tasks
 from salesagent.llm_gateway import Speaker
+from salesagent.persistence import DbConnection
 
 STAFF_IDLE = "staff_idle"
 
@@ -51,7 +51,7 @@ class HandoverConfig:
 
 
 def _pick_available(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     candidates: tuple[str, ...],
     timezone: str,
     now: datetime,
@@ -83,7 +83,7 @@ def _pick_available(
 
 
 def route_handover(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     lead_id: int,
     config: HandoverConfig,
     now: datetime,
@@ -105,7 +105,7 @@ def route_handover(
 
 
 def escalate_to_manager(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     current_staff: str,
     config: HandoverConfig,
     now: datetime,
@@ -152,7 +152,7 @@ def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def load(conn: sqlite3.Connection, conversation_id: int) -> Ownership:
+def load(conn: DbConnection, conversation_id: int) -> Ownership:
     row = conn.execute(
         "SELECT owner, owner_staff, owner_since, notice_at, notice_reason, "
         "(SELECT MAX(created_at) FROM message WHERE conversation_id = c.id "
@@ -171,7 +171,7 @@ def load(conn: sqlite3.Connection, conversation_id: int) -> Ownership:
 
 
 def decide(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     own: Ownership,
     config: HandoverConfig,
     now: datetime,
@@ -198,7 +198,7 @@ def decide(
 
 
 def status(
-    conn: sqlite3.Connection, conversation_id: int, config: HandoverConfig, now: datetime
+    conn: DbConnection, conversation_id: int, config: HandoverConfig, now: datetime
 ) -> dict[str, object]:
     """Who is answering this chat right now, for people to see."""
     own = load(conn, conversation_id)
@@ -228,7 +228,7 @@ def status(
 
 
 def history(
-    conn: sqlite3.Connection, conversation_id: int, before_id: int
+    conn: DbConnection, conversation_id: int, before_id: int
 ) -> tuple[tuple[Speaker, str], ...]:
     """The last few messages before ``before_id``, oldest first, as the model should read them."""
     rows = conn.execute(

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, NotRequired, TypedDict, cast
 
 from salesagent.llm_gateway import Field, Language
+from salesagent.persistence import DbConnection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_state (
@@ -84,7 +84,7 @@ class AgentState:
         return self.step == "new"
 
 
-def load_state(conn: sqlite3.Connection, conversation_id: int) -> AgentState:
+def load_state(conn: DbConnection, conversation_id: int) -> AgentState:
     row = conn.execute(
         "SELECT * FROM agent_state WHERE conversation_id = ?", (conversation_id,)
     ).fetchone()
@@ -103,7 +103,7 @@ def load_state(conn: sqlite3.Connection, conversation_id: int) -> AgentState:
     )
 
 
-def save_state(conn: sqlite3.Connection, state: AgentState) -> None:
+def save_state(conn: DbConnection, state: AgentState) -> None:
     pending = dict(state.pending or {})
     context = {
         "destination": state.destination,
@@ -130,7 +130,7 @@ def save_state(conn: sqlite3.Connection, state: AgentState) -> None:
     )
 
 
-def start_run(conn: sqlite3.Connection, conversation_id: int, intent: str, step_before: str) -> int:
+def start_run(conn: DbConnection, conversation_id: int, intent: str, step_before: str) -> int:
     cursor = conn.execute(
         "INSERT INTO agent_run (conversation_id, intent, step_before, step_after, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
@@ -139,5 +139,5 @@ def start_run(conn: sqlite3.Connection, conversation_id: int, intent: str, step_
     return int(cursor.lastrowid or 0)
 
 
-def finish_run(conn: sqlite3.Connection, run_id: int, step_after: str) -> None:
+def finish_run(conn: DbConnection, run_id: int, step_after: str) -> None:
     conn.execute("UPDATE agent_run SET step_after = ? WHERE id = ?", (step_after, run_id))

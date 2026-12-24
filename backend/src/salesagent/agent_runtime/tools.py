@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from salesagent import audit, lead_core, orders
 from salesagent.knowledge import Catalogue, Product, Variant
+from salesagent.persistence import DbConnection
 
 MAX_QUANTITY = 20
 
@@ -23,7 +23,7 @@ class AddResult:
 
 class ToolBox:
     def __init__(
-        self, conn: sqlite3.Connection, run_id: int, catalogue: Catalogue, lead_id: int
+        self, conn: DbConnection, run_id: int, catalogue: Catalogue, lead_id: int
     ) -> None:
         self._conn = conn
         self._run_id = run_id

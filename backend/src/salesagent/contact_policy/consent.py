@@ -6,8 +6,9 @@ is the evidence behind it. An enquiry is evidence for answering that enquiry, no
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime
+
+from salesagent.persistence import DbConnection
 
 CONSENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS consent_event (
@@ -32,7 +33,7 @@ def _digits(phone: str) -> str:
 
 
 def record_consent(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     phone: str,
     channel: str,
     purpose: str,
@@ -50,7 +51,7 @@ def record_consent(
     )
 
 
-def current_consent(conn: sqlite3.Connection, phone: str, purpose: str) -> str | None:
+def current_consent(conn: DbConnection, phone: str, purpose: str) -> str | None:
     row = conn.execute(
         "SELECT status FROM consent_event WHERE recipient = ? AND purpose = ? "
         "ORDER BY id DESC LIMIT 1",
@@ -59,7 +60,7 @@ def current_consent(conn: sqlite3.Connection, phone: str, purpose: str) -> str |
     return str(row["status"]) if row else None
 
 
-def consent_history(conn: sqlite3.Connection, phone: str) -> list[dict[str, str]]:
+def consent_history(conn: DbConnection, phone: str) -> list[dict[str, str]]:
     rows = conn.execute(
         "SELECT channel, purpose, status, source, evidence, at FROM consent_event "
         "WHERE recipient = ? ORDER BY id",

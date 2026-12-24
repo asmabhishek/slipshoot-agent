@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from salesagent import handover_tasks, lead_core
+from salesagent.persistence import DbConnection
 
 UNASSIGNED = "__none__"
 _CLOSED = ("confirmed", "rejected", "opted_out")
@@ -53,7 +54,7 @@ VISIBLE_TO = f"""(l.assigned_to = ? OR (l.assigned_to IS NULL AND (
     OR EXISTS (SELECT 1 FROM task t WHERE t.lead_id = l.id AND t.status = 'open'))))"""  # noqa: S608
 
 
-def can_see_lead(conn: sqlite3.Connection, lead_id: int, visible_to: str | None) -> bool:
+def can_see_lead(conn: DbConnection, lead_id: int, visible_to: str | None) -> bool:
     if visible_to is None:
         return True
     row = conn.execute(
@@ -134,7 +135,7 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def list_leads(conn: sqlite3.Connection, f: LeadFilter, limit: int = 100) -> dict[str, Any]:
+def list_leads(conn: DbConnection, f: LeadFilter, limit: int = 100) -> dict[str, Any]:
     """Matching leads, most recent activity first, with a count per status for the tabs.
 
     The counts apply every filter except status, so each tab shows what it would contain.
@@ -174,7 +175,7 @@ def list_leads(conn: sqlite3.Connection, f: LeadFilter, limit: int = 100) -> dic
 
 
 def lead_detail(
-    conn: sqlite3.Connection, lead_id: int, visible_to: str | None = None
+    conn: DbConnection, lead_id: int, visible_to: str | None = None
 ) -> dict[str, Any] | None:
     """None when there is no such lead or ``visible_to`` may not see it."""
     row = conn.execute(f"{_BASE} WHERE l.id = ?", (lead_id,)).fetchone()

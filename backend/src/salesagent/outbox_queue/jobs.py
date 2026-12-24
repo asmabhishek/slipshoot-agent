@@ -7,13 +7,12 @@ lost. Failed jobs retry with backoff and end up ``dead`` (the dead-letter state)
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from salesagent import audit
-from salesagent.persistence import Database
+from salesagent.persistence import Database, DbConnection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS job (
@@ -47,7 +46,7 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def enqueue(conn: sqlite3.Connection, kind: str, dedupe_key: str, payload: dict[str, Any]) -> bool:
+def enqueue(conn: DbConnection, kind: str, dedupe_key: str, payload: dict[str, Any]) -> bool:
     """Returns False when a job with the same dedupe key already exists."""
     now = _now().isoformat()
     cursor = conn.execute(

@@ -4,7 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from salesagent.persistence import Migration
+from salesagent.persistence import DbConnection, Migration
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sales_order (
@@ -104,7 +104,7 @@ def order_totals(order: Order, free_above: int, fee: int) -> Totals:
     return totals(order.lines, free_above, fee, order.discount_pct)
 
 
-def _lines(conn: sqlite3.Connection, order_id: int) -> tuple[Line, ...]:
+def _lines(conn: DbConnection, order_id: int) -> tuple[Line, ...]:
     rows = conn.execute(
         "SELECT product_id, variant_id, name, variant_label, unit_price, quantity "
         "FROM order_line WHERE order_id = ? ORDER BY id",
@@ -113,7 +113,7 @@ def _lines(conn: sqlite3.Connection, order_id: int) -> tuple[Line, ...]:
     return tuple(Line(**dict(row)) for row in rows)
 
 
-def _order(conn: sqlite3.Connection, row: sqlite3.Row) -> Order:
+def _order(conn: DbConnection, row: sqlite3.Row) -> Order:
     return Order(
         row["id"],
         row["lead_id"],
@@ -126,14 +126,14 @@ def _order(conn: sqlite3.Connection, row: sqlite3.Row) -> Order:
     )
 
 
-def get_draft(conn: sqlite3.Connection, lead_id: int) -> Order | None:
+def get_draft(conn: DbConnection, lead_id: int) -> Order | None:
     row = conn.execute(
         "SELECT * FROM sales_order WHERE lead_id = ? AND status = 'draft'", (lead_id,)
     ).fetchone()
     return _order(conn, row) if row else None
 
 
-def get_or_create_draft(conn: sqlite3.Connection, lead_id: int) -> Order:
+def get_or_create_draft(conn: DbConnection, lead_id: int) -> Order:
     conn.execute(
         "INSERT OR IGNORE INTO sales_order (lead_id, created_at) VALUES (?, ?)",
         (lead_id, datetime.now(UTC).isoformat()),
@@ -144,7 +144,7 @@ def get_or_create_draft(conn: sqlite3.Connection, lead_id: int) -> Order:
     return draft
 
 
-def add_line(conn: sqlite3.Connection, order_id: int, line: Line) -> None:
+def add_line(conn: DbConnection, order_id: int, line: Line) -> None:
     """Adds to an existing line for the same product and variant, otherwise inserts one."""
     conn.execute(
         "INSERT INTO order_line (order_id, product_id, variant_id, name, variant_label, "
@@ -163,19 +163,19 @@ def add_line(conn: sqlite3.Connection, order_id: int, line: Line) -> None:
     )
 
 
-def remove_product(conn: sqlite3.Connection, order_id: int, product_id: str) -> int:
+def remove_product(conn: DbConnection, order_id: int, product_id: str) -> int:
     cursor = conn.execute(
         "DELETE FROM order_line WHERE order_id = ? AND product_id = ?", (order_id, product_id)
     )
     return cursor.rowcount
 
 
-def clear(conn: sqlite3.Connection, order_id: int) -> None:
+def clear(conn: DbConnection, order_id: int) -> None:
     conn.execute("DELETE FROM order_line WHERE order_id = ?", (order_id,))
 
 
 def set_deal(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     lead_id: int,
     lines: tuple[Line, ...],
     discount_pct: int,
@@ -206,7 +206,7 @@ def set_deal(
 
 
 def confirm(
-    conn: sqlite3.Connection,
+    conn: DbConnection,
     order_id: int,
     customer_name: str,
     address: str,
@@ -243,7 +243,7 @@ def confirm(
     )
 
 
-def list_confirmed(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, object]]:
+def list_confirmed(conn: DbConnection, limit: int = 50) -> list[dict[str, object]]:
     rows = conn.execute(
         "SELECT o.id, o.number, o.customer_name, o.address, o.pincode, o.subtotal, o.shipping, "
         "o.total, o.discount, o.discount_pct, o.deal_by, o.confirmed_at, l.phone "
@@ -260,7 +260,7 @@ def list_confirmed(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, 
     return result
 
 
-def list_for_lead(conn: sqlite3.Connection, lead_id: int, limit: int = 5) -> list[Order]:
+def list_for_lead(conn: DbConnection, lead_id: int, limit: int = 5) -> list[Order]:
     """Recent confirmed orders placed by this lead, newest first."""
     rows = conn.execute(
         "SELECT * FROM sales_order WHERE lead_id = ? AND status = 'confirmed' "

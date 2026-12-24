@@ -6,11 +6,11 @@ stored as normalised digits for now; hashing them is a data-protection decision 
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime
 
 from salesagent import audit
 from salesagent.contact_policy.consent import ORDER_REMINDER, record_consent
+from salesagent.persistence import DbConnection
 
 SUPPRESSION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS suppression (
@@ -34,7 +34,7 @@ def _digits(phone: str) -> str:
     return "".join(ch for ch in phone if ch.isdigit())
 
 
-def suppress(conn: sqlite3.Connection, phone: str, source: str, reason: str, actor: str) -> None:
+def suppress(conn: DbConnection, phone: str, source: str, reason: str, actor: str) -> None:
     """Adds the recipient to the do-not-contact list and records the withdrawal as evidence."""
     now = datetime.now(UTC)
     conn.execute(
@@ -47,7 +47,7 @@ def suppress(conn: sqlite3.Connection, phone: str, source: str, reason: str, act
     audit.record(conn, actor, "suppression.added", f"phone:******{_digits(phone)[-4:]}", reason)
 
 
-def lift(conn: sqlite3.Connection, phone: str, actor: str) -> bool:
+def lift(conn: DbConnection, phone: str, actor: str) -> bool:
     now = datetime.now(UTC)
     cursor = conn.execute(
         "UPDATE suppression SET lifted_at = ? WHERE recipient = ? AND lifted_at IS NULL",
@@ -61,14 +61,14 @@ def lift(conn: sqlite3.Connection, phone: str, actor: str) -> bool:
     return cursor.rowcount > 0
 
 
-def is_suppressed(conn: sqlite3.Connection, phone: str) -> bool:
+def is_suppressed(conn: DbConnection, phone: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM suppression WHERE recipient = ? AND lifted_at IS NULL", (_digits(phone),)
     ).fetchone()
     return row is not None
 
 
-def record_contact(conn: sqlite3.Connection, phone: str, purpose: str, at: datetime) -> None:
+def record_contact(conn: DbConnection, phone: str, purpose: str, at: datetime) -> None:
     """Notes a message that was actually sent. Frequency caps count these, not approvals, so a
     provider hiccup followed by a retry never uses up the allowance."""
     conn.execute(
@@ -77,7 +77,7 @@ def record_contact(conn: sqlite3.Connection, phone: str, purpose: str, at: datet
     )
 
 
-def contacts_since(conn: sqlite3.Connection, phone: str, purpose: str, since: datetime) -> int:
+def contacts_since(conn: DbConnection, phone: str, purpose: str, since: datetime) -> int:
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM contact_log WHERE recipient = ? AND purpose = ? AND at >= ?",
         (_digits(phone), purpose, since.isoformat()),

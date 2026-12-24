@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import re
-import sqlite3
 from datetime import UTC, date, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
@@ -49,6 +48,7 @@ from salesagent.conversation_flow import (
 from salesagent.conversation_flow.reporting import Period, team_overview
 from salesagent.knowledge import BusinessProfile, ProfileConflict, ProfileError, profile_warnings
 from salesagent.llm_gateway import LlmError, LlmUnavailable
+from salesagent.persistence import DbConnection
 
 AnyUser = Annotated[LocalUser, Depends(current_user)]
 Manager = Annotated[LocalUser, Depends(require("admin", "manager"))]
@@ -74,7 +74,7 @@ def _container(request: Request) -> Container:
     return container
 
 
-def _own_lead(conn: sqlite3.Connection, lead_id: int, user: LocalUser) -> None:
+def _own_lead(conn: DbConnection, lead_id: int, user: LocalUser) -> None:
     """A salesperson changes only leads that are theirs. Managers and admins change any."""
     if user.scope is None:
         return
@@ -211,7 +211,7 @@ def conversation(conversation_id: int, request: Request, user: AnyUser) -> dict[
     return detail
 
 
-def _cart_view(conn: sqlite3.Connection, lead_id: int, container: Container) -> dict[str, Any]:
+def _cart_view(conn: DbConnection, lead_id: int, container: Container) -> dict[str, Any]:
     """The open cart and any deal on it, as the salesperson sees it."""
     draft = orders.get_draft(conn, lead_id)
     if draft is None:
@@ -280,7 +280,7 @@ def record_deal(
     return conversation(conversation_id, request, user)
 
 
-def _conversation_lead(conn: sqlite3.Connection, conversation_id: int, user: LocalUser) -> int:
+def _conversation_lead(conn: DbConnection, conversation_id: int, user: LocalUser) -> int:
     """The lead behind a chat this user may act on; 404 if they cannot see it."""
     detail = conversation_detail(conn, conversation_id)
     if detail is None or not can_see_lead(conn, detail["lead_id"], user.scope):
