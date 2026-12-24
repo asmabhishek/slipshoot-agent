@@ -42,14 +42,14 @@ jobs:
       - name: Azure login with OIDC
         uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ vars.AZURE_CLIENT_ID || '97f5865f-02fc-4349-b23f-eb9c8af19edb' }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID || 'ff93c4a0-f87d-46ad-b4be-3ee05cefec6b' }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID || 'd2f70c63-ca3d-42f5-8ef0-1db50314bf94' }}
 
       - name: Configure azd authentication
         run: |
           azd config set auth.useAzCliAuth true
-          azd config set defaults.subscription "${{ vars.AZURE_SUBSCRIPTION_ID }}"
+          azd config set defaults.subscription "${{ vars.AZURE_SUBSCRIPTION_ID || 'd2f70c63-ca3d-42f5-8ef0-1db50314bf94' }}"
 
       - name: Configure deployment environment
         working-directory: ${{ env.AGENT_PROJECT_DIR }}
@@ -58,12 +58,12 @@ jobs:
 
           azd env select "$AZD_ENV_NAME" || azd env new "$AZD_ENV_NAME" --no-prompt
 
-          azd env set AZURE_SUBSCRIPTION_ID "${{ vars.AZURE_SUBSCRIPTION_ID }}"
-          azd env set AZURE_TENANT_ID "${{ vars.AZURE_TENANT_ID }}"
-          azd env set AZURE_LOCATION "${{ vars.AZURE_LOCATION }}"
-          azd env set FOUNDRY_PROJECT_ENDPOINT "${{ vars.FOUNDRY_PROJECT_ENDPOINT }}"
-          azd env set AZURE_AI_PROJECT_ID "${{ vars.AZURE_AI_PROJECT_ID }}"
-          azd env set AZURE_AI_MODEL_DEPLOYMENT_NAME "${{ vars.AZURE_AI_MODEL_DEPLOYMENT_NAME }}"
+          azd env set AZURE_SUBSCRIPTION_ID "${{ vars.AZURE_SUBSCRIPTION_ID || 'd2f70c63-ca3d-42f5-8ef0-1db50314bf94' }}"
+          azd env set AZURE_TENANT_ID "${{ vars.AZURE_TENANT_ID || 'ff93c4a0-f87d-46ad-b4be-3ee05cefec6b' }}"
+          azd env set AZURE_LOCATION "${{ vars.AZURE_LOCATION || 'southindia' }}"
+          azd env set FOUNDRY_PROJECT_ENDPOINT "${{ vars.FOUNDRY_PROJECT_ENDPOINT || 'https://cog-tmvuy4ectwaqu.services.ai.azure.com/api/projects/salesagent-dev' }}"
+          azd env set AZURE_AI_PROJECT_ID "${{ vars.AZURE_AI_PROJECT_ID || '/subscriptions/d2f70c63-ca3d-42f5-8ef0-1db50314bf94/resourceGroups/rg-salesagent-dev/providers/Microsoft.CognitiveServices/accounts/cog-tmvuy4ectwaqu/projects/salesagent-dev' }}"
+          azd env set AZURE_AI_MODEL_DEPLOYMENT_NAME "${{ vars.AZURE_AI_MODEL_DEPLOYMENT_NAME || 'gpt-5.4-mini' }}"
           azd env set AZD_AGENT_SKIP_ACR "true"
 
           azd env get-values
