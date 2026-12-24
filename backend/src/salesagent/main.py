@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 
 from salesagent import (
     agent_runtime,
@@ -27,7 +28,7 @@ from salesagent import (
 )
 from salesagent.adapters.whatsapp import WhatsAppAdapter
 from salesagent.agent_runtime import AgentRuntime
-from salesagent.api import health, local, local_users, webhooks
+from salesagent.api import auth, health, local, local_users, webhooks
 from salesagent.config import Settings, get_settings
 from salesagent.contact_policy import ContactRules, PolicyEngine, TemplateRegistry
 from salesagent.container import Container
@@ -74,6 +75,7 @@ def create_app(
     gateways: Gateways | None = None,
     clock: Callable[[], datetime] | None = None,
     foundry_agents: FoundryAgents | None = None,
+    token_verifier: auth.EntraTokenVerifier | None = None,
 ) -> FastAPI:
     """``adapters``, ``gateways``, ``clock`` and ``foundry_agents`` let tests substitute the
     channel adapters, the model, the time and Foundry; otherwise they are built from settings."""
@@ -176,6 +178,14 @@ def create_app(
                 foundry_client.close()
 
     app = FastAPI(title="AI Sales Agent", version="0.1.0", lifespan=lifespan)
+    if settings.cors_allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_allowed_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.middleware("http")
     async def correlate(
@@ -189,9 +199,18 @@ def create_app(
     app.state.settings = settings
     app.state.container = Container(settings, db, flow, catalogue, profiles, voice_agent, clock)
     app.state.worker = worker
+    if token_verifier is not None:
+        app.state.token_verifier = token_verifier
+    elif settings.env != "local":
+        app.state.token_verifier = auth.EntraTokenVerifier(
+            settings.entra_tenant_id,
+            settings.entra_audience,
+            settings.entra_issuer,
+        )
     app.include_router(health.router)
     if settings.simulator_enabled:
         app.include_router(webhooks.router)
+    app.include_router(local.staff_router)
     if settings.env == "local":
         app.include_router(local.router)
     return app

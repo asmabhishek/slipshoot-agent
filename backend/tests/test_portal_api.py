@@ -100,6 +100,14 @@ def test_dead_jobs_and_quarantine_can_be_replayed_from_the_portal(harness: Harne
 def test_the_local_api_is_not_mounted_outside_the_local_environment(tmp_path: Any) -> None:
     from conftest import make_settings
 
-    app = create_app(make_settings(tmp_path, env="staging"), adapters={})
+    app = create_app(
+        make_settings(
+            tmp_path,
+            env="staging",
+            entra_tenant_id="ff93c4a0-f87d-46ad-b4be-3ee05cefec6b",
+            entra_audience="api://salesagent-portal-api",
+        ),
+        adapters={},
+    )
     with TestClient(app, base_url=LOCAL) as client:
         assert client.get("/local/orders").status_code == 404

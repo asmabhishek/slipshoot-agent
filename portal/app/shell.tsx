@@ -113,7 +113,7 @@ function PresenceControl() {
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  const { user, users, switchTo } = useUser();
+  const { user, users, canSwitch, switchTo } = useUser();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -150,7 +150,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
-        <p className="sidebar-note">Local preview. Switching user is not real sign-in.</p>
+        {canSwitch && <p className="sidebar-note">Local preview. Switching user is not real sign-in.</p>}
       </aside>
       {open && <div className="scrim" onClick={() => setOpen(false)} />}
 
@@ -163,13 +163,20 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {pathname === "/" && user.role === "sales" && <span className="mobile-page-title">My Day</span>}
           <span className="topbar-space" />
           <PresenceControl key={user.id} />
-          <label className="viewing">
-            <span className="viewing-label">Viewing as</span>
-            <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>
-            <select value={user.id} onChange={(e) => switchTo(e.target.value)}>
-              {users.map((u) => <option key={u.id} value={u.id}>{u.name} · {ROLE_LABEL[u.role]}</option>)}
-            </select>
-          </label>
+          {canSwitch ? (
+            <label className="viewing">
+              <span className="viewing-label">Viewing as</span>
+              <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>
+              <select value={user.id} onChange={(e) => switchTo(e.target.value)}>
+                {users.map((u) => <option key={u.id} value={u.id}>{u.name} · {ROLE_LABEL[u.role]}</option>)}
+              </select>
+            </label>
+          ) : (
+            <div className="viewing" aria-label="Signed-in user">
+              <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>
+              <span>{user.name} · {ROLE_LABEL[user.role]}</span>
+            </div>
+          )}
           <button className="icon-button" aria-label="Switch between light and dark" onClick={toggleTheme}>
             <span className="theme-moon"><Icon path="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></span>
             <span className="theme-sun"><Icon path="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5m-2 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z" /></span>

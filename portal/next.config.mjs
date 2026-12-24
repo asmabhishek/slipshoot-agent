@@ -1,13 +1,10 @@
-// The browser only talks to this origin. Next forwards /api/backend/* to the local backend, so
-// the backend needs no CORS and stays closed to pages on other origins.
-const backend = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
-
+// The browser only talks to this origin. Requests to /api/backend/* are proxied by
+// app/api/backend/[...path]/route.ts (which forwards Entra Bearer tokens in Azure and
+// local headers in local development).
 /** @type {import('next').NextConfig} */
 const config = {
+  output: "standalone",
   poweredByHeader: false,
-  async rewrites() {
-    return [{ source: "/api/backend/:path*", destination: `${backend}/local/:path*` }];
-  },
 };
 
 export default config;

@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     # "password" uses credentials in database_url (or local SQLite); "entra" acquires a fresh
     # Microsoft Entra access token for Azure Database for PostgreSQL Flexible Server.
     database_auth: Literal["password", "entra"] = "password"
+    # Microsoft Entra ID settings for staff API authentication in staging/production.
+    entra_tenant_id: str = ""
+    entra_audience: str = ""
+    entra_issuer: str = ""
+    cors_allowed_origins: list[str] = []
     default_timezone: str = "Asia/Kolkata"
     catalogue_path: Path = (
         Path(__file__).resolve().parents[2] / "catalogue" / "decor_catalogue.json"
@@ -159,6 +164,19 @@ class Settings(BaseSettings):
                 "SALESAGENT_FOUNDRY_PROJECT_ENDPOINT must look like "
                 "https://<resource>.services.ai.azure.com/api/projects/<project>"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_auth(self) -> Settings:
+        if self.env != "local":
+            if not self.entra_tenant_id.strip():
+                raise ValueError(
+                    "SALESAGENT_ENTRA_TENANT_ID is required when SALESAGENT_ENV is not local"
+                )
+            if not self.entra_audience.strip():
+                raise ValueError(
+                    "SALESAGENT_ENTRA_AUDIENCE is required when SALESAGENT_ENV is not local"
+                )
         return self
 
     @model_validator(mode="after")

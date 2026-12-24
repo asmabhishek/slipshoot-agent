@@ -48,8 +48,10 @@ def test_sales_can_only_reach_the_routes_meant_for_them(harness: Harness) -> Non
         if path.startswith("/local") and "{" not in path and "get" in methods
         if get(harness, "riya", path.removeprefix("/local")).status_code != 403
     }
-    assert reachable == {"/local/users", "/local/workday", "/local/leads", "/local/me/presence",
-                         "/local/catalogue", "/local/simulator/chat"}  # fmt: skip
+    assert reachable == {
+        "/local/me", "/local/users", "/local/workday", "/local/leads", "/local/me/presence",
+        "/local/catalogue", "/local/simulator/chat",
+    }  # fmt: skip
     for path in ("/switches", "/profile", "/audit", "/queue"):
         assert get(harness, "satinder", path).status_code == 403
         assert get(harness, "abhishek", path).status_code == 200

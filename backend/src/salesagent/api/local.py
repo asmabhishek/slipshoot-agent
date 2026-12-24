@@ -29,7 +29,8 @@ from salesagent import (
     scheduler,
 )
 from salesagent.agent_runtime import cart_changed_by_staff
-from salesagent.api.local_users import USERS, LocalUser, current_user, require
+from salesagent.api.auth import StaffUser, current_staff_user, require_roles
+from salesagent.api.local_users import USERS
 from salesagent.config import LOOPBACK_HOSTS
 from salesagent.contact_policy import list_switches, set_switch
 from salesagent.container import Container
@@ -50,9 +51,9 @@ from salesagent.knowledge import BusinessProfile, ProfileConflict, ProfileError,
 from salesagent.llm_gateway import LlmError, LlmUnavailable
 from salesagent.persistence import DbConnection
 
-AnyUser = Annotated[LocalUser, Depends(current_user)]
-Manager = Annotated[LocalUser, Depends(require("admin", "manager"))]
-Admin = Annotated[LocalUser, Depends(require("admin"))]
+AnyUser = Annotated[StaffUser, Depends(current_staff_user)]
+Manager = Annotated[StaffUser, Depends(require_roles("admin", "manager"))]
+Admin = Annotated[StaffUser, Depends(require_roles("admin"))]
 ADMIN_HEADER = "x-local-admin"
 
 
@@ -63,7 +64,7 @@ def local_only(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Missing X-Local-Admin header")
 
 
-router = APIRouter(prefix="/local", tags=["local"], dependencies=[Depends(local_only)])
+_routes = APIRouter()
 
 MAX_AUDIO_BYTES = 10_000_000
 FIRST_VISIT_LOOKBACK = timedelta(days=7)
@@ -74,7 +75,7 @@ def _container(request: Request) -> Container:
     return container
 
 
-def _own_lead(conn: DbConnection, lead_id: int, user: LocalUser) -> None:
+def _own_lead(conn: DbConnection, lead_id: int, user: StaffUser) -> None:
     """A salesperson changes only leads that are theirs. Managers and admins change any."""
     if user.scope is None:
         return
@@ -85,12 +86,23 @@ def _own_lead(conn: DbConnection, lead_id: int, user: LocalUser) -> None:
         raise HTTPException(status_code=403, detail="A manager must assign this customer first")
 
 
-@router.get("/users")
-def local_users() -> list[dict[str, str]]:
+@_routes.get("/me")
+def me(request: Request, user: AnyUser) -> dict[str, str]:
+    settings = _container(request).settings
+    return {
+        "id": user.id,
+        "name": user.name,
+        "role": user.role,
+        "auth_mode": "local" if settings.env == "local" else "entra",
+    }
+
+
+@_routes.get("/users")
+def local_users(_: AnyUser) -> list[dict[str, str]]:
     return [vars(u) for u in USERS]
 
 
-@router.get("/workday")
+@_routes.get("/workday")
 def my_workday(request: Request, user: AnyUser) -> dict[str, Any]:
     """What needs this person now, who is approaching, and what the agent did since last time."""
     container = _container(request)
@@ -109,7 +121,7 @@ def my_workday(request: Request, user: AnyUser) -> dict[str, Any]:
     }
 
 
-@router.get("/team-overview")
+@_routes.get("/team-overview")
 def overview(request: Request, user: Manager, period: Period = "7d") -> dict[str, Any]:
     container = _container(request)
     now = container.clock().astimezone(ZoneInfo(container.settings.default_timezone))
@@ -131,7 +143,7 @@ class CaughtUp(BaseModel):
     up_to: AwareDatetime  # generated_at of the view that was read, so later events stay new
 
 
-@router.post("/workday/seen")
+@_routes.post("/workday/seen")
 def caught_up(body: CaughtUp, request: Request, user: AnyUser) -> dict[str, str]:
     container = _container(request)
     up_to = min(body.up_to, container.clock())
@@ -140,7 +152,7 @@ def caught_up(body: CaughtUp, request: Request, user: AnyUser) -> dict[str, str]
     return {"seen_at": up_to.isoformat()}
 
 
-@router.post("/tasks/{task_id}/done")
+@_routes.post("/tasks/{task_id}/done")
 def finish_task(task_id: int, request: Request, user: AnyUser) -> dict[str, str]:
     try:
         with _container(request).db.transaction() as conn:
@@ -151,13 +163,13 @@ def finish_task(task_id: int, request: Request, user: AnyUser) -> dict[str, str]
     return {"status": "done"}
 
 
-@router.get("/conversations")
+@_routes.get("/conversations")
 def conversations(request: Request, user: Manager) -> list[dict[str, Any]]:
     with _container(request).db.transaction() as conn:
         return list_conversations(conn)
 
 
-@router.get("/simulator/chat")
+@_routes.get("/simulator/chat")
 def simulator_chat(request: Request, user: AnyUser, message_id: str) -> dict[str, Any]:
     """Match an actual inbound receipt, never a name or a masked phone suffix."""
     container = _container(request)
@@ -195,7 +207,7 @@ def simulator_chat(request: Request, user: AnyUser, message_id: str) -> dict[str
         }
 
 
-@router.get("/conversations/{conversation_id}")
+@_routes.get("/conversations/{conversation_id}")
 def conversation(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     with _container(request).db.transaction() as conn:
         detail = conversation_detail(conn, conversation_id)
@@ -228,7 +240,7 @@ def _cart_view(conn: DbConnection, lead_id: int, container: Container) -> dict[s
     }
 
 
-@router.get("/catalogue")
+@_routes.get("/catalogue")
 def catalogue_items(request: Request, user: AnyUser) -> list[dict[str, Any]]:
     """Products and sizes, for recording a deal."""
     return [
@@ -253,7 +265,7 @@ class Deal(BaseModel):
     note: str | None = Field(default=None, max_length=300)
 
 
-@router.put("/conversations/{conversation_id}/deal")
+@_routes.put("/conversations/{conversation_id}/deal")
 def record_deal(
     conversation_id: int, body: Deal, request: Request, user: AnyUser
 ) -> dict[str, Any]:
@@ -280,7 +292,7 @@ def record_deal(
     return conversation(conversation_id, request, user)
 
 
-def _conversation_lead(conn: DbConnection, conversation_id: int, user: LocalUser) -> int:
+def _conversation_lead(conn: DbConnection, conversation_id: int, user: StaffUser) -> int:
     """The lead behind a chat this user may act on; 404 if they cannot see it."""
     detail = conversation_detail(conn, conversation_id)
     if detail is None or not can_see_lead(conn, detail["lead_id"], user.scope):
@@ -289,7 +301,7 @@ def _conversation_lead(conn: DbConnection, conversation_id: int, user: LocalUser
     return int(detail["lead_id"])
 
 
-@router.post("/conversations/{conversation_id}/takeover")
+@_routes.post("/conversations/{conversation_id}/takeover")
 def take_over(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     """This person answers the customer from now on. The agent covers when they are away."""
     container = _container(request)
@@ -299,7 +311,7 @@ def take_over(conversation_id: int, request: Request, user: AnyUser) -> dict[str
     return conversation(conversation_id, request, user)
 
 
-@router.post("/conversations/{conversation_id}/handback")
+@_routes.post("/conversations/{conversation_id}/handback")
 def hand_back(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     container = _container(request)
     with container.db.transaction() as conn:
@@ -317,7 +329,7 @@ class StaffMessage(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
 
 
-@router.post("/conversations/{conversation_id}/messages")
+@_routes.post("/conversations/{conversation_id}/messages")
 def send_message(
     conversation_id: int, body: StaffMessage, request: Request, user: AnyUser
 ) -> dict[str, Any]:
@@ -346,7 +358,7 @@ class PresenceChange(BaseModel):
     meeting_minutes: int | None = Field(default=None, ge=0, le=480)
 
 
-@router.get("/me/presence")
+@_routes.get("/me/presence")
 def my_presence(request: Request, user: AnyUser) -> dict[str, object]:
     container = _container(request)
     with container.db.transaction() as conn:
@@ -354,7 +366,7 @@ def my_presence(request: Request, user: AnyUser) -> dict[str, object]:
     return presence.view(container.clock())
 
 
-@router.put("/me/presence")
+@_routes.put("/me/presence")
 def change_presence(body: PresenceChange, request: Request, user: AnyUser) -> dict[str, object]:
     """Working hours and meetings decide when the agent covers this person's chats."""
     container = _container(request)
@@ -377,13 +389,13 @@ def change_presence(body: PresenceChange, request: Request, user: AnyUser) -> di
     return presence.view(now)
 
 
-@router.get("/orders")
+@_routes.get("/orders")
 def confirmed_orders(request: Request, user: Manager) -> list[dict[str, object]]:
     with _container(request).db.transaction() as conn:
         return orders.list_confirmed(conn)
 
 
-@router.get("/leads")
+@_routes.get("/leads")
 def leads(
     request: Request,
     user: AnyUser,
@@ -415,7 +427,7 @@ def leads(
         return list_leads(conn, lead_filter, limit)
 
 
-@router.get("/leads/{lead_id}")
+@_routes.get("/leads/{lead_id}")
 def lead(lead_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     with _container(request).db.transaction() as conn:
         detail = lead_detail(conn, lead_id, user.scope)
@@ -424,7 +436,7 @@ def lead(lead_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     return detail
 
 
-@router.get("/identity-reviews")
+@_routes.get("/identity-reviews")
 def identity_reviews(request: Request, user: Manager) -> list[dict[str, Any]]:
     with _container(request).db.transaction() as conn:
         return lead_core.list_identity_reviews(conn)
@@ -434,7 +446,7 @@ class IdentityReviewDecision(BaseModel):
     decision: Literal["confirm", "separate"]
 
 
-@router.put("/identity-reviews/{review_id}")
+@_routes.put("/identity-reviews/{review_id}")
 def decide_identity_review(
     review_id: int, body: IdentityReviewDecision, request: Request, user: Manager
 ) -> dict[str, Any]:
@@ -447,7 +459,7 @@ def decide_identity_review(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.put("/identity-merges/{merge_id}/split")
+@_routes.put("/identity-merges/{merge_id}/split")
 def split_identity_merge(merge_id: int, request: Request, user: Manager) -> dict[str, str]:
     try:
         with _container(request).db.transaction() as conn:
@@ -464,7 +476,7 @@ class LeadStatusChange(BaseModel):
     note: str = Field(default="", max_length=lead_core.MAX_NOTE)
 
 
-@router.put("/leads/{lead_id}/status")
+@_routes.put("/leads/{lead_id}/status")
 def change_lead_status(
     lead_id: int, body: LeadStatusChange, request: Request, user: AnyUser
 ) -> dict[str, Any]:
@@ -482,7 +494,7 @@ class LeadAssignment(BaseModel):
     assigned_to: str | None = Field(default=None, max_length=lead_core.MAX_ASSIGNEE)
 
 
-@router.put("/leads/{lead_id}/assignee")
+@_routes.put("/leads/{lead_id}/assignee")
 def assign_lead(
     lead_id: int, body: LeadAssignment, request: Request, user: Manager
 ) -> dict[str, Any]:
@@ -495,12 +507,12 @@ def assign_lead(
     return detail or {}
 
 
-@router.get("/queue")
+@_routes.get("/queue")
 def queue(request: Request, user: Admin) -> dict[str, int]:
     return outbox_queue.count_by_status(_container(request).db)
 
 
-@router.get("/jobs/dead")
+@_routes.get("/jobs/dead")
 def dead_jobs(request: Request, user: Admin) -> list[dict[str, Any]]:
     return outbox_queue.list_dead(_container(request).db)
 
@@ -509,18 +521,18 @@ class ReplayJobs(BaseModel):
     id: int | None = None
 
 
-@router.post("/jobs/dead/replay")
+@_routes.post("/jobs/dead/replay")
 def replay_dead_jobs(body: ReplayJobs, request: Request, user: Admin) -> dict[str, int]:
     return {"requeued": outbox_queue.requeue_dead(_container(request).db, user.name, body.id)}
 
 
-@router.get("/quarantine")
+@_routes.get("/quarantine")
 def quarantine(request: Request, user: Admin) -> list[dict[str, Any]]:
     with _container(request).db.transaction() as conn:
         return ingestion.list_quarantine(conn)
 
 
-@router.post("/quarantine/{quarantine_id}/replay")
+@_routes.post("/quarantine/{quarantine_id}/replay")
 def replay_quarantine(quarantine_id: int, request: Request, user: Admin) -> dict[str, int]:
     try:
         with _container(request).db.transaction() as conn:
@@ -532,7 +544,7 @@ def replay_quarantine(quarantine_id: int, request: Request, user: Admin) -> dict
     return {"accepted": result.accepted, "duplicates": result.duplicates}
 
 
-@router.get("/switches")
+@_routes.get("/switches")
 def switches(request: Request, user: Admin) -> dict[str, Any]:
     container = _container(request)
     settings = container.settings
@@ -553,7 +565,7 @@ class SwitchChange(BaseModel):
     reason: str = Field(default="", max_length=200)
 
 
-@router.post("/switches/{scope}")
+@_routes.post("/switches/{scope}")
 def change_switch(scope: str, body: SwitchChange, request: Request, user: Admin) -> dict[str, Any]:
     try:
         with _container(request).db.transaction() as conn:
@@ -563,7 +575,7 @@ def change_switch(scope: str, body: SwitchChange, request: Request, user: Admin)
     return vars(switch)
 
 
-@router.get("/followups")
+@_routes.get("/followups")
 def followups(request: Request, user: Manager, include_cancelled: bool = False) -> dict[str, Any]:
     container = _container(request)
     settings = container.settings
@@ -582,7 +594,7 @@ def followups(request: Request, user: Manager, include_cancelled: bool = False) 
     }
 
 
-@router.get("/audit")
+@_routes.get("/audit")
 def audit_trail(
     request: Request, user: Admin, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> list[dict[str, str]]:
@@ -601,7 +613,7 @@ def _profile_view(container: Container) -> dict[str, Any]:
     }
 
 
-@router.get("/profile")
+@_routes.get("/profile")
 def business_profile(request: Request, user: Admin) -> dict[str, Any]:
     return _profile_view(_container(request))
 
@@ -612,7 +624,7 @@ class ProfileSave(BaseModel):
 
 
 def _saved(
-    container: Container, user: LocalUser, action: str, profile: BusinessProfile
+    container: Container, user: StaffUser, action: str, profile: BusinessProfile
 ) -> dict[str, Any]:
     with container.db.transaction() as conn:
         audit.record(conn, user.name, action, f"business_profile:{profile.business_id}",
@@ -621,7 +633,7 @@ def _saved(
     return _profile_view(container)
 
 
-@router.put("/profile")
+@_routes.put("/profile")
 def save_business_profile(body: ProfileSave, request: Request, user: Admin) -> dict[str, Any]:
     """Saves a new version, then starts publishing the voice agent in the background."""
     container = _container(request)
@@ -634,7 +646,7 @@ def save_business_profile(body: ProfileSave, request: Request, user: Admin) -> d
     return _saved(container, user, "profile.save", profile)
 
 
-@router.get("/profile/history")
+@_routes.get("/profile/history")
 def business_profile_history(request: Request, user: Admin) -> list[dict[str, Any]]:
     return _container(request).profiles.history()
 
@@ -643,7 +655,7 @@ class ProfileRestore(BaseModel):
     expected_version: int = Field(ge=1)
 
 
-@router.post("/profile/restore/{version}")
+@_routes.post("/profile/restore/{version}")
 def restore_business_profile(
     version: int, body: ProfileRestore, request: Request, user: Admin
 ) -> dict[str, Any]:
@@ -659,18 +671,18 @@ def restore_business_profile(
     return _saved(container, user, "profile.restore", profile)
 
 
-@router.get("/profile/voice")
+@_routes.get("/profile/voice")
 def voice_agent_status(request: Request, user: Admin) -> dict[str, Any]:
     return _container(request).voice_agent.status()
 
 
-@router.post("/profile/voice/publish")
+@_routes.post("/profile/voice/publish")
 def publish_voice_agent(request: Request, user: Admin) -> dict[str, Any]:
     container = _container(request)
     return container.voice_agent.publish(container.profiles.current())
 
 
-@router.post("/voice/turn")
+@_routes.post("/voice/turn")
 async def voice_turn(
     request: Request, user: Admin, phone: Annotated[str, Query(pattern=r"^\+?[1-9]\d{6,14}$")]
 ) -> dict[str, str]:
@@ -707,3 +719,10 @@ async def voice_turn(
         "audio_content_type": result.audio.content_type,
         "audio_base64": base64.b64encode(result.audio.data).decode(),
     }
+
+
+router = APIRouter(prefix="/local", tags=["local"], dependencies=[Depends(local_only)])
+router.include_router(_routes)
+
+staff_router = APIRouter(prefix="/api/staff", tags=["staff"])
+staff_router.include_router(_routes)

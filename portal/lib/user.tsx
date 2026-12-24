@@ -6,7 +6,13 @@ import { api, setApiUser, type LocalUser, type Role } from "./api";
 const STORAGE_KEY = "salesagent.user";
 export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Salesperson" };
 
-type UserState = { user: LocalUser; users: LocalUser[]; switchTo: (id: string) => void };
+type MeResponse = LocalUser & { auth_mode: "local" | "entra" };
+type UserState = {
+  user: LocalUser;
+  users: LocalUser[];
+  canSwitch: boolean;
+  switchTo: (id: string) => void;
+};
 const UserContext = createContext<UserState | null>(null);
 
 export function useUser(): UserState {
@@ -23,10 +29,11 @@ function remembered(): string | null {
   }
 }
 
-/** Chooses who the portal acts as. This is impersonation for local use, not sign-in. */
+/** Resolves the signed-in user (Entra ID in Azure, or local stand-in switcher when ENV=local). */
 export function UserProvider({ children }: { children: React.ReactNode }) {
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [user, setUser] = useState<LocalUser | null>(null);
+  const [canSwitch, setCanSwitch] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const choose = useCallback((next: LocalUser) => {
@@ -41,8 +48,17 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
 
   const load = useCallback(async () => {
     try {
+      const me = await api<MeResponse>("me");
+      if (me.auth_mode === "entra") {
+        setCanSwitch(false);
+        setUsers([me]);
+        setUser({ id: me.id, name: me.name, role: me.role });
+        setError(null);
+        return;
+      }
       const list = await api<LocalUser[]>("users");
       const first = list.find((u) => u.id === remembered()) ?? list[0];
+      setCanSwitch(true);
       setUsers(list);
       setError(null);
       if (first) choose(first);
@@ -68,11 +84,12 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     );
   }
   const switchTo = (id: string) => {
+    if (!canSwitch) return;
     const next = users.find((u) => u.id === id);
     if (next) choose(next);
   };
   return (
-    <UserContext value={{ user, users, switchTo }}>
+    <UserContext value={{ user, users, canSwitch, switchTo }}>
       {/* A new key drops everything the previous user had loaded. */}
       <Fragment key={user.id}>{children}</Fragment>
     </UserContext>
