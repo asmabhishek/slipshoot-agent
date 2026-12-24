@@ -18,6 +18,7 @@ from salesagent import (
     conversation_flow,
     handover_tasks,
     ingestion,
+    knowledge,
     lead_core,
     observability,
     orders,
@@ -51,6 +52,7 @@ logger = logging.getLogger(__name__)
 # list; never edit a baseline (see persistence/migrations.py).
 MODULES = [
     ModuleSchema("audit", audit.SCHEMA),
+    ModuleSchema("knowledge", knowledge.SCHEMA),
     ModuleSchema("outbox_queue", outbox_queue.SCHEMA),
     ModuleSchema("ingestion", ingestion.SCHEMA),
     ModuleSchema("scheduler", scheduler.SCHEMA),
@@ -82,7 +84,7 @@ def create_app(
     if applied:
         logger.info("database migrated: %s", "; ".join(applied))
     catalogue = Catalogue.load(settings.catalogue_path)
-    profiles = ProfileStore(settings.business_profile_path)
+    profiles = ProfileStore(settings.business_profile_path, db)
     policy_key = secrets.token_bytes(32)
 
     client: httpx.Client | None = None

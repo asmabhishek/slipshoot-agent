@@ -21,6 +21,17 @@ from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+from salesagent.persistence import Database
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS business_profile_version (
+    version INTEGER PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    saved_by TEXT NOT NULL,
+    saved_at TEXT NOT NULL
+);
+"""
+
 LANGUAGES = ("en", "hi", "hinglish")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 TOPICS = ("delivery", "returns", "payment")
@@ -393,18 +404,73 @@ def _now() -> str:
 
 
 class ProfileStore:
-    """The profile file, reloaded when it changes and saved atomically with a version check."""
+    """Business profile store with optimistic version locking and version history.
 
-    def __init__(self, path: Path) -> None:
+    When given a ``Database``, versions are stored in ``business_profile_version`` (seeded from
+    ``path`` on first boot without mutating the seed file), so edits survive restarts and apply
+    across replicas. Without a database, it operates on the local JSON file (for unit tests).
+    """
+
+    def __init__(self, path: Path, db: Database | None = None) -> None:
         self._path = path
+        self._db = db
         self._history = path.parent / "profile_history"
         self._lock = threading.Lock()
         self._stamp: tuple[int, int] | None = None
+        self._cached_version: int | None = None
         self._profile: BusinessProfile | None = None
         self._raw: dict[str, Any] = {}
+        if self._db is not None:
+            self._seed_db()
         self.current()
 
+    def _seed_db(self) -> None:
+        if self._db is None:
+            return
+        with self._db.transaction() as conn:
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS count FROM business_profile_version"
+            ).fetchone()
+            if count_row and int(count_row["count"]) > 0:
+                return
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            profile = BusinessProfile.from_raw(raw)
+            payload = json.dumps(raw, ensure_ascii=False)
+            conn.execute(
+                "INSERT OR IGNORE INTO business_profile_version "
+                "(version, payload_json, saved_by, saved_at) VALUES (?, ?, ?, ?)",
+                (
+                    profile.version,
+                    payload,
+                    profile.updated_by or "seed",
+                    profile.updated_at or _now(),
+                ),
+            )
+
     def _read(self) -> BusinessProfile:
+        if self._db is not None:
+            with self._db.read() as conn:
+                row = conn.execute(
+                    "SELECT version, payload_json FROM business_profile_version "
+                    "ORDER BY version DESC LIMIT 1"
+                ).fetchone()
+            if row is None:
+                self._seed_db()
+                with self._db.read() as conn:
+                    row = conn.execute(
+                        "SELECT version, payload_json FROM business_profile_version "
+                        "ORDER BY version DESC LIMIT 1"
+                    ).fetchone()
+            if row is None:
+                raise RuntimeError("business_profile_version table is empty after seeding")
+            version = int(row["version"])
+            if version == self._cached_version and self._profile is not None:
+                return self._profile
+            raw = json.loads(str(row["payload_json"]))
+            self._profile = BusinessProfile.from_raw(raw)
+            self._raw, self._cached_version = raw, version
+            return self._profile
+
         stat = self._path.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
         if stamp == self._stamp and self._profile is not None:
@@ -426,6 +492,45 @@ class ProfileStore:
     def save(self, raw: dict[str, Any], expected_version: int, actor: str) -> BusinessProfile:
         """Validates and writes a new version. Raises ProfileError or ProfileConflict."""
         with self._lock:
+            if self._db is not None:
+                with self._db.transaction() as conn:
+                    row = conn.execute(
+                        "SELECT version, payload_json FROM business_profile_version "
+                        "ORDER BY version DESC LIMIT 1"
+                    ).fetchone()
+                    if row is None:
+                        raise RuntimeError("business_profile_version table is empty")
+                    current = BusinessProfile.from_raw(json.loads(str(row["payload_json"])))
+                    if expected_version != current.version:
+                        raise ProfileConflict(
+                            f"The profile was changed by {current.updated_by or 'someone'} "
+                            f"(now version {current.version}). Reload and apply your edits again."
+                        )
+                    data = dict(raw)
+                    data.update(
+                        business_id=current.business_id,
+                        version=current.version + 1,
+                        updated_at=_now(),
+                        updated_by=actor,
+                    )
+                    profile = BusinessProfile.from_raw(data)
+                    payload = json.dumps(data, ensure_ascii=False)
+                    conn.execute(
+                        "INSERT INTO business_profile_version "
+                        "(version, payload_json, saved_by, saved_at) VALUES (?, ?, ?, ?)",
+                        (profile.version, payload, actor, profile.updated_at),
+                    )
+                    conn.execute(
+                        "DELETE FROM business_profile_version WHERE version NOT IN ("
+                        "SELECT version FROM business_profile_version "
+                        "ORDER BY version DESC LIMIT ?)",
+                        (HISTORY_KEEP,),
+                    )
+                self._profile = profile
+                self._raw = data
+                self._cached_version = profile.version
+                return profile
+
             current = self._read()
             if expected_version != current.version:
                 raise ProfileConflict(
@@ -453,6 +558,21 @@ class ProfileStore:
             return profile
 
     def history(self) -> list[dict[str, Any]]:
+        if self._db is not None:
+            with self._db.read() as conn:
+                rows = conn.execute(
+                    "SELECT version, saved_at, saved_by FROM business_profile_version "
+                    "ORDER BY version DESC"
+                ).fetchall()
+            return [
+                {
+                    "version": int(r["version"]),
+                    "updated_at": str(r["saved_at"]),
+                    "updated_by": str(r["saved_by"]),
+                }
+                for r in rows
+            ]
+
         out = []
         for path in self._history.glob("v*.json") if self._history.exists() else []:
             try:
@@ -470,6 +590,16 @@ class ProfileStore:
 
     def restore(self, version: int, expected_version: int, actor: str) -> BusinessProfile:
         """Saves an old version's content as a new version, so nothing is lost."""
+        if self._db is not None:
+            with self._db.transaction() as conn:
+                row = conn.execute(
+                    "SELECT payload_json FROM business_profile_version WHERE version = ?",
+                    (version,),
+                ).fetchone()
+            if row is None:
+                raise LookupError(f"Version {version} is not in the history")
+            return self.save(json.loads(str(row["payload_json"])), expected_version, actor)
+
         path = self._history / f"v{version}.json"
         if not path.is_file():
             raise LookupError(f"Version {version} is not in the history")

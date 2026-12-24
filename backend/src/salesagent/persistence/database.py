@@ -268,6 +268,25 @@ class Database:
         finally:
             sqlite_conn.close()
 
+    @contextmanager
+    def read(self) -> Iterator[DbConnection]:
+        """Read-only connection: never takes a SQLite write lock (safe alongside an active
+        ``transaction()`` in WAL mode)."""
+        if self._is_postgres:
+            pool = self._get_pool()
+            with pool.connection() as raw:
+                tables = self._load_tables_with_id(raw)
+                yield PostgresConnection(raw, tables)
+                raw.rollback()
+            return
+
+        sqlite_conn = sqlite3.connect(self._path, timeout=10)
+        sqlite_conn.row_factory = sqlite3.Row
+        try:
+            yield sqlite_conn
+        finally:
+            sqlite_conn.close()
+
     def migrate(self, schemas: Iterable[str | ModuleSchema]) -> list[str]:
         """Brings the database up to date. Returns what was applied (empty if already current).
 

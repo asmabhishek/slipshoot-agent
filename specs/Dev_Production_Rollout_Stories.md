@@ -20,8 +20,8 @@
 
 | Status | Story ID | Title | Depends On | Commit SHA |
 |---|---|---|---|---|
-| `[x]` | **PROD-01** | PostgreSQL Persistence Adapter & Dual-Backend Migrations | — | committed |
-| `[ ]` | **PROD-02** | DB-Backed Business Profile & Version History Store | `PROD-01` | — |
+| `[x]` | **PROD-01** | PostgreSQL Persistence Adapter & Dual-Backend Migrations | — | `5ee16df` |
+| `[x]` | **PROD-02** | DB-Backed Business Profile & Version History Store | `PROD-01` | committed |
 | `[ ]` | **PROD-03** | Entra ID Auth, `/api/staff/*` Router & Portal Auth Wiring | `PROD-02` | — |
 | `[ ]` | **PROD-04** | Internal Agent Turn API & Foundry Invocations Bridge | `PROD-03` | — |
 | `[ ]` | **PROD-05** | Production Dockerfiles & Bicep Infrastructure (`rg-salesagent-dev`) | `PROD-04` | — |

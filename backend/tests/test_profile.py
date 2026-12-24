@@ -177,3 +177,32 @@ def test_without_a_foundry_project_the_voice_agent_is_not_configured(tmp_path: P
     application = create_app(make_settings(tmp_path), adapters={"whatsapp": FakeAdapter()})
     with TestClient(application, base_url=LOCAL) as client:
         assert client.get("/local/profile/voice").json()["state"] == "not_configured"
+
+
+def test_db_profile_store_persists_across_restarts_without_mutating_seed(tmp_path: Path) -> None:
+    from salesagent.knowledge import SCHEMA as KNOWLEDGE_SCHEMA
+    from salesagent.persistence import Database, ModuleSchema
+
+    settings = make_settings(tmp_path)
+    seed_before = settings.business_profile_path.read_text(encoding="utf-8")
+    db = Database(settings.database_url)
+    db.migrate([ModuleSchema("knowledge", KNOWLEDGE_SCHEMA)])
+
+    store_a = ProfileStore(settings.business_profile_path, db)
+    store_b = ProfileStore(settings.business_profile_path, db)
+    assert store_a.current().version == 1
+
+    raw = store_a.raw()
+    raw["identity"]["name"] = "Kala Mandir Home"
+    saved = store_a.save(raw, expected_version=1, actor="Abhishek")
+    assert saved.version == 2
+    # Seed JSON on disk is never modified in DB mode.
+    assert settings.business_profile_path.read_text(encoding="utf-8") == seed_before
+    # Another replica/store instance sees the new version immediately without restart.
+    assert store_b.current().version == 2
+    assert store_b.current().name == "Kala Mandir Home"
+    # Fresh store after restart loads version 2 from DB instead of re-seeding version 1.
+    restarted = ProfileStore(settings.business_profile_path, db)
+    assert restarted.current().version == 2
+    assert restarted.current().name == "Kala Mandir Home"
+    assert [h["version"] for h in restarted.history()] == [2, 1]
