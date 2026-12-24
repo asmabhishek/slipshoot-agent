@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -102,6 +103,23 @@ class VoiceTurnResult:
     reply_text: str
     spoken_text: str
     audio: SpokenAudio
+
+
+@dataclass(frozen=True)
+class DirectTurnResult:
+    reply: str
+    step: str
+    language: str
+    handover_reason: str | None
+    order_confirmed: bool
+    lead_id: int
+    conversation_id: int
+
+
+def _session_key(session_id: str) -> str:
+    """Maps an arbitrary Foundry session_id into a deterministic numeric channel key."""
+    digest = int(hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:10], 16)
+    return f"99{digest % 10_000_000_000:010d}"
 
 
 def _ensure_conversation(conn: DbConnection, lead_id: int, channel: str, now: str) -> int:
@@ -605,6 +623,76 @@ class ConversationFlow:
             )
         spoken = spoken_text(reply.text, reply.language)
         return VoiceTurnResult(transcript, reply.text, spoken, self._voice.synthesize(spoken))
+
+    def direct_turn(
+        self, session_id: str, message: str, channel: str = "foundry"
+    ) -> DirectTurnResult:
+        """One synchronous text exchange (for Microsoft Foundry Hosted Agent Invocations).
+
+        Uses the exact same deterministic ``AgentRuntime``, shared DB, Business Profile,
+        handover routing, and lead lifecycle as WhatsApp so Sales UI state stays in sync.
+        """
+        cleaned = message.strip()
+        if not cleaned:
+            raise ValueError("Message cannot be empty")
+        moment = self._clock()
+        now = moment.isoformat()
+        session_phone = _session_key(session_id)
+        with self._db.transaction() as conn:
+            lead, _ = lead_core.upsert_whatsapp_lead(
+                conn, session_phone, None, None, channel=channel
+            )
+            conversation_id = _ensure_conversation(conn, lead.id, channel, now)
+            conn.execute(
+                "UPDATE conversation SET last_inbound_at = ? WHERE id = ?",
+                (now, conversation_id),
+            )
+            request = self._agent.request_for(conn, conversation_id, cleaned)
+        understanding = self._agent.interpret(request)
+        with self._db.transaction() as conn:
+            inbound_id = int(
+                conn.execute(
+                    "INSERT INTO message (conversation_id, direction, body, status, created_at) "
+                    "VALUES (?, 'in', ?, 'received', ?)",
+                    (conversation_id, cleaned, now),
+                ).lastrowid
+                or 0
+            )
+            reply = self._agent.handle(
+                conn,
+                conversation_id=conversation_id,
+                lead_id=lead.id,
+                text=cleaned,
+                understanding=understanding,
+                introduced=_customer_has_been_answered(conn, conversation_id),
+                channel=channel,
+            )
+            body = reply.text
+            if reply.handover_reason:
+                target, _role = ownership.route_handover(conn, lead.id, self._handover, moment)
+                if target:
+                    lead_core.assign(conn, lead.id, target, "agent")
+                if reply.wants_person:
+                    notice = self._agent.handover_notice(target, reply.language, channel)
+                    body = f"{body}\n\n{notice}"
+                handover_tasks.create_task(conn, lead.id, "handover", reply.handover_reason)
+            conn.execute(
+                "INSERT INTO message (conversation_id, direction, in_reply_to, body, status, "
+                "created_at) VALUES (?, 'out', ?, ?, 'sent', ?)",
+                (conversation_id, inbound_id, body, now),
+            )
+            lead_core.agent_update(
+                conn, lead.id, _status_events(reply, understanding.intent), moment
+            )
+        return DirectTurnResult(
+            reply=body,
+            step=reply.step,
+            language=reply.language,
+            handover_reason=reply.handover_reason,
+            order_confirmed=reply.order_confirmed,
+            lead_id=lead.id,
+            conversation_id=conversation_id,
+        )
 
     def _deliver(self, outbound_id: int, purpose: str = "reply") -> str:
         """Asks policy, then sends. Returns 'sent', 'failed', 'denied:<why>' or 'already:<status>'.

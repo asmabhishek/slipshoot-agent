@@ -22,8 +22,8 @@
 |---|---|---|---|---|
 | `[x]` | **PROD-01** | PostgreSQL Persistence Adapter & Dual-Backend Migrations | — | `5ee16df` |
 | `[x]` | **PROD-02** | DB-Backed Business Profile & Version History Store | `PROD-01` | `60412ba` |
-| `[x]` | **PROD-03** | Entra ID Auth, `/api/staff/*` Router & Portal Auth Wiring | `PROD-02` | committed |
-| `[ ]` | **PROD-04** | Internal Agent Turn API & Foundry Invocations Bridge | `PROD-03` | — |
+| `[x]` | **PROD-03** | Entra ID Auth, `/api/staff/*` Router & Portal Auth Wiring | `PROD-02` | `323251f` |
+| `[x]` | **PROD-04** | Internal Agent Turn API & Foundry Invocations Bridge | `PROD-03` | committed |
 | `[ ]` | **PROD-05** | Production Dockerfiles & Bicep Infrastructure (`rg-salesagent-dev`) | `PROD-04` | — |
 | `[ ]` | **PROD-06** | Unified CI/CD Pipelines & Live End-to-End Verification | `PROD-05` | — |
 

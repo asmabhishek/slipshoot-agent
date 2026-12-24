@@ -28,7 +28,7 @@ from salesagent import (
 )
 from salesagent.adapters.whatsapp import WhatsAppAdapter
 from salesagent.agent_runtime import AgentRuntime
-from salesagent.api import auth, health, local, local_users, webhooks
+from salesagent.api import auth, health, internal_agent, local, local_users, webhooks
 from salesagent.config import Settings, get_settings
 from salesagent.contact_policy import ContactRules, PolicyEngine, TemplateRegistry
 from salesagent.container import Container
@@ -210,6 +210,7 @@ def create_app(
     app.include_router(health.router)
     if settings.simulator_enabled:
         app.include_router(webhooks.router)
+    app.include_router(internal_agent.router)
     app.include_router(local.staff_router)
     if settings.env == "local":
         app.include_router(local.router)

@@ -42,13 +42,12 @@ import json
 import logging
 import os
 
-from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
-
+import httpx
+from azure.ai.agentserver.invocations import InvocationAgentServerHost
 from azure.ai.projects.aio import AIProjectClient
 from azure.identity.aio import DefaultAzureCredential
-
-from azure.ai.agentserver.invocations import InvocationAgentServerHost
+from starlette.requests import Request
+from starlette.responses import JSONResponse, StreamingResponse
 
 logger = logging.getLogger(__name__)
 
@@ -59,55 +58,53 @@ if not os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
         "(This variable is auto-injected in hosted Foundry containers — do not declare it in agent.manifest.yaml.)"
     )
 
-# Initialize Foundry project client — reads FOUNDRY_PROJECT_ENDPOINT.
-# FOUNDRY_PROJECT_ENDPOINT is auto-injected in hosted Foundry containers.
-# Locally, set it manually or use 'azd ai agent run' which sets it automatically.
-_endpoint = os.environ.get("FOUNDRY_PROJECT_ENDPOINT")
-if not _endpoint:
-    raise EnvironmentError(
-        "FOUNDRY_PROJECT_ENDPOINT environment variable is not set. "
-        "Set it to your Foundry project endpoint, or use 'azd ai agent run' "
-        "which sets it automatically."
-    )
+# Backend bridge settings: when SALESAGENT_BACKEND_URL is set, every Invocations turn is forwarded
+# to the shared salesagent API (/internal/agent/turn) so the Foundry agent runs the real
+# deterministic AgentRuntime, Business Profile, catalogue, carts, orders, and handover routing.
+_backend_url = os.environ.get("SALESAGENT_BACKEND_URL", "").strip().rstrip("/")
+_backend_scope = os.environ.get("SALESAGENT_BACKEND_SCOPE", "").strip()
 
-_model = os.environ.get("AZURE_AI_MODEL_DEPLOYMENT_NAME")
-if not _model:
+_endpoint = os.environ.get("FOUNDRY_PROJECT_ENDPOINT", "").strip()
+_model = os.environ.get("AZURE_AI_MODEL_DEPLOYMENT_NAME", "").strip()
+
+if not _backend_url and not _endpoint:
     raise EnvironmentError(
-        "AZURE_AI_MODEL_DEPLOYMENT_NAME environment variable is not set. "
-        "Set it to your model deployment name as declared in agent.manifest.yaml."
+        "Set SALESAGENT_BACKEND_URL (recommended) or FOUNDRY_PROJECT_ENDPOINT before starting."
+    )
+if not _backend_url and not _model:
+    raise EnvironmentError(
+        "AZURE_AI_MODEL_DEPLOYMENT_NAME is required when SALESAGENT_BACKEND_URL is not set."
     )
 
 _credential = DefaultAzureCredential()
-_project_client = AIProjectClient(endpoint=_endpoint, credential=_credential)
-
-# Use the Responses API — not chat.completions (Chat Completions API is legacy).
-_openai_client = _project_client.get_openai_client()
-
-_SYSTEM_PROMPT = "You are a helpful AI assistant. Be concise and informative."
+_project_client = AIProjectClient(endpoint=_endpoint, credential=_credential) if _endpoint else None
+_openai_client = _project_client.get_openai_client() if _project_client else None
+_http_client = httpx.AsyncClient(timeout=60.0)
 
 app = InvocationAgentServerHost()
 
-# In-memory session store — keyed by agent_session_id.
-# WARNING: state is lost on restart. Use durable storage in production.
+# Fallback in-memory history (only used when SALESAGENT_BACKEND_URL is not configured).
 _history: list[dict[str, str]] = []
 
-# ── Required handler ──────────────────────────────────────────────────────────
-# @app.invoke_handler is the only handler you must implement. It receives every
-# POST /invocations request. The function name below is arbitrary.
-#
-# Two optional handlers exist for long-running operations (LRO):
-#   @app.get_invocation_handler    — handle GET /invocations/{id} status polls
-#   @app.cancel_invocation_handler — handle DELETE /invocations/{id} cancellation
-# For a simple streaming agent like this one, neither is needed.
-#
-# To serve an OpenAPI spec at GET /invocations/docs/openapi.json, pass it to
-# the host constructor: InvocationAgentServerHost(openapi_spec={...})
-# ─────────────────────────────────────────────────────────────────────────────
+
+async def _forward_to_backend(session_id: str, user_message: str) -> str:
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if _backend_scope:
+        token = await _credential.get_token(_backend_scope)
+        headers["Authorization"] = f"Bearer {token.token}"
+    response = await _http_client.post(
+        f"{_backend_url}/internal/agent/turn",
+        json={"session_id": session_id, "message": user_message, "channel": "foundry"},
+        headers=headers,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    return str(payload["reply"])
+
+
 @app.invoke_handler
 async def handle_invoke(request: Request):
     """Handle a streaming multi-turn chat request."""
-    # Accept either a JSON object ({"message": "..."} or {"input": "..."}) or a
-    # plain-text body (e.g. sent directly from the Foundry portal chat UI).
     try:
         body = await request.body()
         if not body:
@@ -130,24 +127,39 @@ async def handle_invoke(request: Request):
                 "error": "invalid_request",
                 "message": (
                     'Request body must be a non-empty JSON object with a "message" (or "input") '
-                    'string, or a plain-text body, e.g. {"message": "What is Microsoft Foundry?"}'
+                    'string, or a plain-text body, e.g. {"message": "Hi"}'
                 ),
             },
         )
 
-    # The Invocations SDK resolves session and invocation identity from the
-    # incoming request headers and exposes them via request.state.
-    session_id = request.state.session_id
-    invocation_id = request.state.invocation_id
+    session_id = str(getattr(request.state, "session_id", "") or "default-session")
+    invocation_id = str(getattr(request.state, "invocation_id", "") or "")
+    logger.info("Processing invocation %s (session %s)", invocation_id, session_id)
 
-    logger.info(
-        "Processing invocation %s (session %s)", invocation_id, session_id
-    )
+    if _backend_url:
+        try:
+            reply_text = await _forward_to_backend(session_id, user_message)
+        except httpx.HTTPError as exc:
+            logger.exception("Backend agent turn failed for session %s", session_id)
+            return JSONResponse(
+                status_code=502,
+                content={"error": "backend_unavailable", "message": str(exc)},
+            )
 
-    # Retrieve or create conversation history for this session.
+        async def backend_event_generator():
+            yield f"data: {json.dumps({'type': 'token', 'content': reply_text})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'full_text': reply_text})}\n\n"
+
+        return StreamingResponse(
+            backend_event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     _history.append({"role": "user", "content": user_message})
 
-    async def event_generator():
+    async def fallback_event_generator():
+        assert _openai_client is not None
         full_reply = ""
         async for event in await _openai_client.responses.create(
             model=_model,
@@ -164,7 +176,7 @@ async def handle_invoke(request: Request):
         _history.append({"role": "assistant", "content": full_reply})
 
     return StreamingResponse(
-        event_generator(),
+        fallback_event_generator(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache"},
     )

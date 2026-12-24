@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     entra_tenant_id: str = ""
     entra_audience: str = ""
     entra_issuer: str = ""
+    # Managed Identity object IDs (oid claims) allowed to call /internal/agent/* in non-local envs.
+    internal_agent_allowed_principal_ids: list[str] = []
     cors_allowed_origins: list[str] = []
     default_timezone: str = "Asia/Kolkata"
     catalogue_path: Path = (

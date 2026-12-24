@@ -32,6 +32,8 @@ services:
         displayName: Hello World (Python, Invocations)
         env:
             AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+            SALESAGENT_BACKEND_URL: ${SALESAGENT_BACKEND_URL}
+            SALESAGENT_BACKEND_SCOPE: ${SALESAGENT_BACKEND_SCOPE}
             PYTHONNOUSERSITE: "1"
         host: azure.ai.agent
         kind: hosted
