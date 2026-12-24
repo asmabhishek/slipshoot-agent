@@ -157,6 +157,44 @@ def conversations(request: Request, user: Manager) -> list[dict[str, Any]]:
         return list_conversations(conn)
 
 
+@router.get("/simulator/chat")
+def simulator_chat(request: Request, user: AnyUser, message_id: str) -> dict[str, Any]:
+    """Match an actual inbound receipt, never a name or a masked phone suffix."""
+    container = _container(request)
+    if not container.settings.simulator_enabled:
+        raise HTTPException(status_code=404, detail="Simulator disabled")
+    with container.db.transaction() as conn:
+        row = conn.execute(
+            "SELECT c.id, c.lead_id, l.assigned_to FROM message m "
+            "JOIN conversation c ON m.conversation_id = c.id JOIN lead l ON l.id = c.lead_id "
+            "WHERE m.provider_message_id = ? AND m.direction = 'in' AND c.channel = 'whatsapp'",
+            (message_id,),
+        ).fetchone()
+        if not row or not can_see_lead(conn, row["lead_id"], user.scope):
+            return {"accessible": False}
+        cid = row["id"]
+        authors = conn.execute(
+            "SELECT provider_message_id, purpose, author FROM message WHERE conversation_id = ? "
+            "AND direction = 'out' AND provider_message_id IS NOT NULL ORDER BY id DESC LIMIT 500",
+            (cid,),
+        )
+        trace = conn.execute(
+            "SELECT at, actor, action, detail FROM audit_event WHERE subject = ? "
+            "AND action LIKE 'conversation.%' ORDER BY id DESC LIMIT 30",
+            (f"conversation:{cid}",),
+        )
+        return {
+            **dict(row),
+            "accessible": True,
+            "answering": ownership_status(conn, cid, container.flow.handover, container.clock()),
+            "authors": {
+                m["provider_message_id"]: m["author"] if m["purpose"] == "staff" else "AI Agent"
+                for m in authors
+            },
+            "trace": [dict(event) for event in trace],
+        }
+
+
 @router.get("/conversations/{conversation_id}")
 def conversation(conversation_id: int, request: Request, user: AnyUser) -> dict[str, Any]:
     with _container(request).db.transaction() as conn:

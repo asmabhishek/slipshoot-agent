@@ -4,22 +4,79 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WhatsApp Business Simulator</title>
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/whatsapp/app.js"></script>
+  <link rel="stylesheet" href="chat.css">
+  <script src="chat.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <main>
-    <header>
-      <p><a href="/">&larr; All channels</a></p>
-      <p class="eyebrow">CHANNEL SIMULATOR / LOCAL ONLY</p>
-      <h1>WhatsApp Business</h1>
-      <p>Send test enquiries, inspect API replies, and replay signed webhooks. No real messages are sent.</p>
-    </header>
-    <p id="notice" role="status" aria-live="polite">Loading simulator...</p>
-    <div class="columns">
-      <section>
-        <h2>Business configuration</h2>
-        <form id="config">
+  <header class="topbar">
+    <a class="brand" href="/" title="All channels">
+      <i data-ic="wa" class="ic-lg"></i>
+      <span><b>WhatsApp Business</b><small>Channel simulator</small></span>
+    </a>
+    <div class="biz">
+      <span class="avatar av-biz">GS</span>
+      <span class="biz-text"><b>Griha Sajja Decor <i data-ic="verified" class="verified"></i></b><small id="bizNumber">+1 555 010 0100 &middot; Phone ID 100000000000002</small></span>
+    </div>
+    <span class="pill local">LOCAL ONLY &middot; no real messages</span>
+    <button class="settings-btn" id="settingsBtn" aria-haspopup="menu" aria-expanded="false">
+      <i data-ic="gear"></i><span>Settings</span><i data-ic="chev"></i>
+    </button>
+  </header>
+
+  <div class="scenarios"><div class="scenario-row"><span class="pane-label">Sample scenarios</span><div class="seg" id="scenarioBtns"></div></div><p id="notice" class="scenario-note" role="status">Loading...</p></div>
+  <main class="stage">
+    <section class="pane" aria-labelledby="customerLabel">
+      <div class="pane-bar">
+        <span class="pane-label" id="customerLabel">Customer</span>
+        <button class="picker" id="customerPicker" aria-haspopup="listbox" aria-expanded="false"></button>
+      </div>
+      <div class="phone" id="customerPhone"></div>
+    </section>
+
+    <aside class="rail" aria-label="Handoff">
+      <h2>Who is answering?</h2>
+      <div class="owner-card" id="ownerCard"></div>
+      <ol class="steps" id="steps"></ol>
+      <label class="field">
+        <span id="presenceLabel">Availability</span>
+        <select id="presence">
+          <option value="online">Working schedule</option>
+          <option value="meeting">Meeting (30 minutes)</option>
+          <option value="off" disabled>Outside working hours</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="labels"> Label who replied (customer window)</label>
+      <h3>Handoff trace</h3>
+      <ul class="trace" id="trace"></ul>
+    </aside>
+
+    <section class="pane" aria-labelledby="salesLabel">
+      <div class="pane-bar">
+        <span class="pane-label" id="salesLabel">Salesperson</span>
+        <div class="chips" id="salesChips" role="tablist" aria-label="Salesperson"></div>
+      </div>
+      <div class="phone" id="salesPhone"></div>
+    </section>
+  </main>
+
+  <details class="inspector" id="inspector">
+    <summary>Developer inspector &middot; Webhook history <span class="count" id="logCount">0</span></summary>
+    <p class="hint">Every message and status becomes a signed webhook. Replay any event to resend it, or deliver it after newer ones.</p>
+        <form id="status">
+          <label>Outbound message <select name="id" required></select></label>
+          <label>Status <select name="status"><option>sent</option><option>delivered</option><option>read</option><option>failed</option></select></label>
+          <button type="submit">Emit status webhook</button>
+        </form>
+    <button id="refresh">Refresh history</button><div id="events"></div>
+  </details>
+
+  <aside class="drawer" id="drawer" hidden aria-label="Business configuration">
+    <div class="drawer-head">
+      <h2>Business configuration</h2>
+      <button class="icon-btn dark" id="drawerClose" aria-label="Close"><i data-ic="close"></i></button>
+    </div>
+        <form class="drawer-body" id="config">
           <label>Business account ID <input name="accountId" inputmode="numeric" required></label>
           <label>Phone number ID <input name="phoneNumberId" inputmode="numeric" required></label>
           <label>Business display number <input name="displayNumber" type="tel" required></label>
@@ -45,39 +102,38 @@
           </div>
         </form>
         <p>Send API: <code id="endpoint"></code></p>
-      </section>
-      <section>
-        <h2>Send a prospect enquiry</h2>
-        <form id="inbound">
-          <label>Prospect name <input name="name" value="Test Prospect" required></label>
-          <label>Prospect phone <input name="from" type="tel" value="12025550123" required></label>
-          <label>Message type <select name="type"><option value="text">Text</option><option value="image">Image reference</option></select></label>
-          <label>Message text or image media ID <textarea name="content" rows="3" required>I'd like a quote.</textarea></label>
-          <label>Meta ad ID (optional) <input name="adId" inputmode="numeric"></label>
-          <label>Message age (hours) <input name="ageHours" type="number" min="0" max="168" value="0" required></label>
-          <button type="submit">Send enquiry</button>
-        </form>
-        <h2>Outbound status</h2>
-        <form id="status">
-          <label>Outbound message <select name="id" required></select></label>
-          <label>Status <select name="status"><option>sent</option><option>delivered</option><option>read</option><option>failed</option></select></label>
-          <button type="submit">Emit status webhook</button>
-        </form>
-      </section>
-    </div>
-    <section class="history">
-      <h2>Conversations</h2>
-      <p>Messages as the prospect would see them. Outbound status updates as you emit status webhooks.</p>
-      <div id="chats" class="chat"></div>
-    </section>
-    <section class="history">
-      <div class="actions">
-        <h2>Webhook history</h2>
-        <button type="button" id="refresh">Refresh history and outbound</button>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <dialog id="addDialog" aria-labelledby="addTitle">
+    <form id="addForm" method="dialog">
+      <h2 id="addTitle">Add a prospect</h2>
+      <p class="hint">Saved in the simulator and added to the customer list.</p>
+      <label>Prospect name <input name="name" required placeholder="e.g. Anita Rao" autocomplete="off"></label>
+      <label>WhatsApp phone number <input name="phone" type="tel" required placeholder="919812345678" inputmode="numeric" autocomplete="off"></label>
+      <label>Meta ad ID <small>optional &middot; marks the first message as a click-to-WhatsApp ad</small>
+        <input name="adId" inputmode="numeric" placeholder="120210000000555" autocomplete="off"></label>
+      <span role="alert"></span>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="addCancel">Cancel</button>
+        <button type="submit" class="btn primary">Save prospect</button>
       </div>
-      <p>Replay any event to resend the same payload or to deliver older events after newer ones.</p>
-      <div id="events"></div>
-    </section>
-  </main>
+    </form>
+  </dialog>
+
+  <dialog id="options">
+    <form method="dialog" class="drawer-body">
+      <h2>Next customer message</h2>
+      <label>Meta ad ID <input name="adId" pattern="[0-9]{1,32}"></label>
+      <label>Message age (hours) <input name="ageHours" type="number" required min="0" max="168" value="0"></label>
+      <label>Image media ID (optional, instead of text) <input name="image"></label>
+      <small>With an image ID, Apply sends the image reference immediately.</small>
+      <div class="dialog-actions">
+        <button type="button" id="cancelOptions" class="btn">Cancel</button>
+        <button class="btn primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

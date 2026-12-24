@@ -206,6 +206,8 @@ Build in this order. Each story reuses the foundation (state machine, audit, pol
 
 ## 6. Foundation Gate checklist
 
+- [ ] Replay the [mixed delivery and checkout scenario](../simulator/README.md#delivery-and-handoff-test) against the offline provider and configured chat deployment (`gpt-6-luna`). Verify FR-AGT-4a/4b/4c and FR-AGT-6: preserve the selected quantity, distinguish a name continuation from an address, reject profane or mismatched-PIN addresses, escalate abusive messages calmly, route handover automatically (`Salesperson -> Manager -> Agent`), and reject legacy invalid addresses even on YES.
+
 - [ ] Architecture, module map and ADRs approved (GOV-1, 2)
 - [ ] Threat model complete; mitigations traced to stories (GOV-3)
 - [ ] CI/CD, scanning, IaC and secrets in place (ENG, SEC-3)

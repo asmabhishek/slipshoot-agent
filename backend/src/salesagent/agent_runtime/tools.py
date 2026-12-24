@@ -47,6 +47,9 @@ class ToolBox:
     def cart(self) -> orders.Order | None:
         return orders.get_draft(self._conn, self._lead_id)
 
+    def confirmed_orders(self) -> list[orders.Order]:
+        return orders.list_for_lead(self._conn, self._lead_id)
+
     def search_catalogue(self, text: str) -> list[Product]:
         found = self._catalogue.best_matches(text)
         self._record("search_catalogue", {}, True, ",".join(p.id for p in found))

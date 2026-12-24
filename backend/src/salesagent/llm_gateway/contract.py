@@ -55,6 +55,9 @@ class Understanding:
     address: str | None = None
     pincode: str | None = None
     bare_number: int | None = None
+    destination: str | None = None
+    deadline: str | None = None
+    surname: str | None = None
 
 
 class LlmGateway(Protocol):

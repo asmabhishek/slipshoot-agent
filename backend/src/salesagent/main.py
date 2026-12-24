@@ -26,7 +26,7 @@ from salesagent import (
 )
 from salesagent.adapters.whatsapp import WhatsAppAdapter
 from salesagent.agent_runtime import AgentRuntime
-from salesagent.api import health, local, webhooks
+from salesagent.api import health, local, local_users, webhooks
 from salesagent.config import Settings, get_settings
 from salesagent.contact_policy import ContactRules, PolicyEngine, TemplateRegistry
 from salesagent.container import Container
@@ -132,6 +132,8 @@ def create_app(
             timedelta(minutes=settings.handover_wait_minutes),
             timedelta(minutes=settings.staff_idle_minutes),
             settings.default_timezone,
+            sales_staff=tuple(u.name for u in local_users.USERS if u.role == "sales"),
+            managers=tuple(u.name for u in local_users.USERS if u.role == "manager"),
         ),
     )
     foundry_client: httpx.Client | None = None

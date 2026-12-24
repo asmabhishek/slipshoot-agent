@@ -56,13 +56,14 @@ Settings live in `backend\.env` (created by `scripts\setup.ps1`; the key is left
 | `SALESAGENT_AZURE_OPENAI_ENDPOINT` | Resource URL, `https://<resource>.openai.azure.com/` (https and Azure hosts only). |
 | `SALESAGENT_AZURE_OPENAI_API_KEY` | Only required for `api_key`. Never commit it; `.env` is git-ignored. |
 | `SALESAGENT_AZURE_OPENAI_AUTH` | `api_key` (default), `entra` (default Azure credential chain, including managed identity), or `azure_cli` (only the `az login` identity for local development). For keyless access, grant the selected identity **Cognitive Services OpenAI User** on the resource. |
-| `SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT` | Chat deployment name, `gpt-5.4-mini`. |
+| `SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT` | Chat deployment name, `gpt-6-luna`. This does not change the realtime voice deployment. |
 | `SALESAGENT_AZURE_OPENAI_TRANSCRIBE_DEPLOYMENT`, `..._SPEECH_DEPLOYMENT`, `..._SPEECH_VOICE` | Optional, for voice: a speech-to-text deployment, a text-to-speech deployment and its voice. |
 | `SALESAGENT_AZURE_OPENAI_REASONING_EFFORT` | Optional tuning for reasoning models; unset by default. |
 
 After configuring authentication, set `SALESAGENT_LLM_PROVIDER=azure_foundry`, run `scripts\check-azure.ps1` to test the connection, then restart `scripts\run.ps1`.
 
-- **Text:** uses the [v1 chat completions API](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle) with strict structured output. Only the customer's message text is sent to the model, never phone numbers, names or order data. Plain yes/no answers and bare numbers are handled by rules without calling the model, and the model can never confirm an order. If Azure is throttled or down, the message stays queued and is retried with backoff.
+- **Text:** uses the [v1 chat completions API](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle) with strict structured output. The model receives the message, recent chat text (which can contain personal details), expected field and language context. It can extract a purchase and a delivery request together. The runtime handles plain yes/no answers and numbered choices locally, calculates shipping and controls confirmation. If Azure is throttled or down, the message stays queued and is retried with backoff.
+- **Delivery and checkout:** product estimates are not courier promises. A deadline pauses checkout reminders. YES to a faster-delivery check requests a person; NO resumes standard checkout. Only a separate YES after a valid summary can place the order. Street and PIN checks are structural, not postal verification. See the [WhatsApp walkthrough](./simulator/README.md#delivery-and-handoff-test).
 - **Voice:** uses the [audio transcriptions and speech operations](https://learn.microsoft.com/azure/foundry/openai/reference) of the deployments above. `POST /local/voice/turn?phone=<number>` with raw audio (for example `Content-Type: audio/wav`, plus the `X-Local-Admin: 1` header every `/local` POST needs) transcribes it, runs the same agent as chat, rewords the reply for speaking (no product codes, `₹` or list numbers) and returns the transcript, the reply text and the reply as base64 audio. A telephony provider for real calls is a separate, later step.
 
 ## Abandoned-cart follow-ups, consent and templates

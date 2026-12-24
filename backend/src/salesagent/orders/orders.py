@@ -258,3 +258,13 @@ def list_confirmed(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, 
         item["lines"] = [line.__dict__ for line in _lines(conn, item.pop("id"))]
         result.append(item)
     return result
+
+
+def list_for_lead(conn: sqlite3.Connection, lead_id: int, limit: int = 5) -> list[Order]:
+    """Recent confirmed orders placed by this lead, newest first."""
+    rows = conn.execute(
+        "SELECT * FROM sales_order WHERE lead_id = ? AND status = 'confirmed' "
+        "ORDER BY id DESC LIMIT ?",
+        (lead_id, limit),
+    ).fetchall()
+    return [_order(conn, row) for row in rows]

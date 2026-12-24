@@ -236,9 +236,25 @@ class ConversationFlow:
             replied = conn.execute(
                 "SELECT id FROM message WHERE in_reply_to = ?", (inbound_id,)
             ).fetchone()
-            mode = ownership.decide(
-                conn, ownership.load(conn, conversation_id), self._handover, moment, waited
-            )
+            own = ownership.load(conn, conversation_id)
+            mode = ownership.decide(conn, own, self._handover, moment, waited)
+            if not replied and mode.kind == "cover" and own.owner == "staff" and own.staff:
+                manager = ownership.escalate_to_manager(conn, own.staff, self._handover, moment)
+                if manager:
+                    conn.execute(
+                        "UPDATE conversation SET owner = 'staff', owner_staff = ?, "
+                        "owner_since = ?, notice_at = NULL, notice_reason = NULL WHERE id = ?",
+                        (manager, now, conversation_id),
+                    )
+                    audit.record(
+                        conn,
+                        "system",
+                        "conversation.escalate",
+                        f"conversation:{conversation_id}",
+                        f"manager:{manager} (from {own.staff})",
+                    )
+                    own = ownership.load(conn, conversation_id)
+                    mode = ownership.decide(conn, own, self._handover, moment, waited=False)
             if not replied and mode.kind == "silent":
                 self._wait_for_staff(conn, conversation_id, inbound_id, mode, moment)
                 return None
@@ -305,6 +321,67 @@ class ConversationFlow:
                         conn, "agent", "conversation.cover", f"conversation:{conversation_id}",
                         f"{mode.notice} for {mode.staff or 'pending handover'}",
                     )  # fmt: skip
+                routed_staff: str | None = None
+                if reply.wants_person and own.owner == "agent":
+                    audit.record(
+                        conn, "customer", "conversation.request", f"conversation:{conversation_id}"
+                    )
+                    has_roster = bool(self._handover.sales_staff or self._handover.managers)
+                    if has_roster:
+                        target, role = ownership.route_handover(
+                            conn, head["lead_id"], self._handover, moment
+                        )
+                        if target and role:
+                            routed_staff = target
+                            lead_core.assign(conn, head["lead_id"], target, "system")
+                            conn.execute(
+                                "UPDATE conversation SET owner = 'staff', owner_staff = ?, "
+                                "owner_since = ?, notice_at = NULL, notice_reason = NULL "
+                                "WHERE id = ?",
+                                (target, now, conversation_id),
+                            )
+                            scheduler.cancel_pending(
+                                conn,
+                                CART_FOLLOWUP,
+                                f"conversation:{conversation_id}",
+                                "staff_owns_chat",
+                                moment,
+                            )
+                            audit.record(
+                                conn,
+                                "system",
+                                "conversation.handover",
+                                f"conversation:{conversation_id}",
+                                f"auto:{role}:{target}",
+                            )
+                            notice = self._agent.handover_notice(target, reply.language, "whatsapp")
+                            if not lead_core.contains_abuse(text):
+                                body = notice
+                            else:
+                                body = f"{body}\n\n{notice}"
+                        else:
+                            # Nobody available (neither salesperson nor manager): keep with agent.
+                            conn.execute(
+                                "UPDATE conversation SET owner = 'agent', owner_staff = NULL, "
+                                "owner_since = ?, notice_at = NULL, notice_reason = NULL "
+                                "WHERE id = ?",
+                                (now, conversation_id),
+                            )
+                            audit.record(
+                                conn,
+                                "system",
+                                "conversation.handover",
+                                f"conversation:{conversation_id}",
+                                "auto:agent:team_unavailable",
+                            )
+                            notice = self._agent.handover_notice(None, reply.language, "whatsapp")
+                            body = f"{body}\n\n{notice}"
+                    else:
+                        conn.execute(
+                            "UPDATE conversation SET owner = 'pending', owner_since = ? "
+                            "WHERE id = ?",
+                            (now, conversation_id),
+                        )
                 outbound_id = int(
                     conn.execute(
                         "INSERT INTO message (conversation_id, direction, in_reply_to, body, "
@@ -313,11 +390,6 @@ class ConversationFlow:
                     ).lastrowid
                     or 0
                 )
-                if reply.wants_person and own.owner == "agent":
-                    conn.execute(
-                        "UPDATE conversation SET owner = 'pending', owner_since = ? WHERE id = ?",
-                        (now, conversation_id),
-                    )
                 if reply.handover_reason:
                     handover_tasks.create_task(
                         conn, head["lead_id"], "handover", reply.handover_reason
@@ -328,10 +400,24 @@ class ConversationFlow:
                     _status_events(reply, understanding.intent if understanding else None),
                     moment,
                 )
+                allow_reminders = (
+                    own.owner == "agent"
+                    and not routed_staff
+                    and not (
+                        reply.wants_person
+                        and not (self._handover.sales_staff or self._handover.managers)
+                    )
+                )
                 plan_followups(
-                    conn, self._followups, conversation_id, head["phone"], inbound_id, reply,
-                    moment, allow_reminders=own.owner == "agent" and not reply.wants_person,
-                )  # fmt: skip
+                    conn,
+                    self._followups,
+                    conversation_id,
+                    head["phone"],
+                    inbound_id,
+                    reply,
+                    moment,
+                    allow_reminders=allow_reminders,
+                )
         return self._deliver(outbound_id)
 
     def _wait_for_staff(
@@ -344,8 +430,9 @@ class ConversationFlow:
     ) -> None:
         """The salesperson owns the chat and is available: give them time to answer first."""
         subject = f"conversation:{conversation_id}"
-        # Reminders would talk over the salesperson.
+        # Reminders would talk over the salesperson; replace any older idle timer for this chat.
         scheduler.cancel_pending(conn, CART_FOLLOWUP, subject, "staff_owns_chat", moment)
+        scheduler.cancel_pending(conn, ownership.STAFF_IDLE, subject, "new_inbound", moment)
         scheduler.schedule(
             conn,
             ownership.STAFF_IDLE,

@@ -35,6 +35,13 @@ from salesagent.lead_core.status import (
     staff_update,
     status_history,
 )
+from salesagent.lead_core.validation import (
+    address_city_mismatch,
+    city_pincode_mismatch,
+    contains_abuse,
+    plausible_address,
+    valid_indian_pincode,
+)
 
 __all__ = [
     "LABELS",
@@ -47,8 +54,11 @@ __all__ = [
     "AgentEvent",
     "Lead",
     "LeadStatus",
+    "address_city_mismatch",
     "agent_update",
     "assign",
+    "city_pincode_mismatch",
+    "contains_abuse",
     "current_status",
     "customer_root_id",
     "decide_identity_review",
@@ -57,9 +67,11 @@ __all__ = [
     "get_lead",
     "mask_phone",
     "normalise_phone",
+    "plausible_address",
     "staff_update",
     "split_customer_merge",
     "status_history",
     "update_details",
     "upsert_whatsapp_lead",
+    "valid_indian_pincode",
 ]

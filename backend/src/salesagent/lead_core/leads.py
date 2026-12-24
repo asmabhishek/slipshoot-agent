@@ -5,6 +5,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from salesagent.lead_core.validation import (
+    contains_abuse,
+    plausible_address,
+    valid_indian_pincode,
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lead (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,7 +41,12 @@ class Lead:
 
     @property
     def details_complete(self) -> bool:
-        return bool(self.name and self.address and self.pincode)
+        return bool(
+            self.name
+            and not contains_abuse(self.name)
+            and valid_indian_pincode(self.pincode)
+            and plausible_address(self.address, self.pincode)
+        )
 
 
 def _lead(row: sqlite3.Row) -> Lead:
@@ -148,6 +159,7 @@ def update_details(
 ) -> None:
     conn.execute(
         "UPDATE lead SET name = COALESCE(?, name), address = COALESCE(?, address), "
-        "pincode = COALESCE(?, pincode), updated_at = ? WHERE id = ?",
-        (name, address, pincode, datetime.now(UTC).isoformat(), lead_id),
+        "pincode = COALESCE(?, CASE WHEN ? IS NULL THEN pincode END), "
+        "updated_at = ? WHERE id = ?",
+        (name, address, pincode, address, datetime.now(UTC).isoformat(), lead_id),
     )

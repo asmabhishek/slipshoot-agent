@@ -45,6 +45,75 @@ class HandoverConfig:
     # How long an available salesperson may leave a customer unanswered before the agent steps in.
     idle: timedelta = timedelta(minutes=15)
     timezone: str = "Asia/Kolkata"
+    # Automatic handover routing tiers: available sales staff first, then managers, else agent.
+    sales_staff: tuple[str, ...] = ()
+    managers: tuple[str, ...] = ()
+
+
+def _pick_available(
+    conn: sqlite3.Connection,
+    candidates: tuple[str, ...],
+    timezone: str,
+    now: datetime,
+    preferred: str | None = None,
+) -> str | None:
+    """Pick an available staff member from ``candidates``, preferring ``preferred`` if available,
+    otherwise choosing the person with the fewest active staff-owned conversations."""
+    if (
+        preferred
+        and preferred in candidates
+        and handover_tasks.get_presence(conn, preferred, timezone).availability(now).available
+    ):
+        return preferred
+    available = [
+        name
+        for name in candidates
+        if handover_tasks.get_presence(conn, name, timezone).availability(now).available
+    ]
+    if not available:
+        return None
+    counts = {
+        row["owner_staff"]: int(row["n"])
+        for row in conn.execute(
+            "SELECT owner_staff, COUNT(*) AS n FROM conversation "
+            "WHERE owner = 'staff' AND owner_staff IS NOT NULL GROUP BY owner_staff"
+        ).fetchall()
+    }
+    return min(available, key=lambda name: counts.get(name, 0))
+
+
+def route_handover(
+    conn: sqlite3.Connection,
+    lead_id: int,
+    config: HandoverConfig,
+    now: datetime,
+) -> tuple[str | None, Literal["sales", "manager"] | None]:
+    """Automatic handover routing hierarchy:
+    1. Available salesperson (keeping the lead's current assignee when available).
+    2. Available manager (when no salesperson is available).
+    3. ``(None, None)`` so the conversation stays with / returns to the AI agent.
+    """
+    row = conn.execute("SELECT assigned_to FROM lead WHERE id = ?", (lead_id,)).fetchone()
+    assigned = str(row["assigned_to"]) if row and row["assigned_to"] else None
+    sales = _pick_available(conn, config.sales_staff, config.timezone, now, preferred=assigned)
+    if sales:
+        return sales, "sales"
+    manager = _pick_available(conn, config.managers, config.timezone, now)
+    if manager:
+        return manager, "manager"
+    return None, None
+
+
+def escalate_to_manager(
+    conn: sqlite3.Connection,
+    current_staff: str,
+    config: HandoverConfig,
+    now: datetime,
+) -> str | None:
+    """When a salesperson is unavailable or idle, escalate to an available manager if one exists."""
+    if current_staff not in config.sales_staff:
+        return None
+    return _pick_available(conn, config.managers, config.timezone, now)
 
 
 @dataclass(frozen=True)

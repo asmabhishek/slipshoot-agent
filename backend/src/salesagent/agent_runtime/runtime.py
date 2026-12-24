@@ -125,10 +125,21 @@ def chat_offer(conn: sqlite3.Connection, conversation_id: int, lead_id: int) -> 
     return None
 
 
+_IDENTITY_RE = re.compile(
+    r"\b(?:are you (?:an? )?(?:ai|agent|bot|chatbot|robot|human|person)|who are you)\b",
+    re.IGNORECASE,
+)
+_BOOKED_ORDERS_RE = re.compile(
+    r"\b(?:already booked|booked (?:one |an )?order|my (?:past |previous |confirmed )?orders|"
+    r"other orders|order status|orders? (?:already )?placed)\b",
+    re.IGNORECASE,
+)
+
+
 def _person_name(name: str | None) -> str | None:
     """The name only if it could be one: a question or a sentence ("Good morning! Any update?")
     is not, even when the model was told a name was expected."""
-    if not name:
+    if not name or lead_core.contains_abuse(name):
         return None
     cleaned = name.strip().rstrip(".")
     if (
@@ -240,6 +251,11 @@ class AgentRuntime:
         profile, replies = self._replies_for(channel)
         return replies.cover(reason, staff, self._when(back, profile), lang)
 
+    def handover_notice(self, staff: str | None, lang: Language, channel: str) -> str:
+        """Notice when a handover is routed to a specific person, or back to the agent."""
+        _, replies = self._replies_for(channel)
+        return replies.handover_routed(staff, lang) if staff else replies.handover_unavailable(lang)
+
     def _when(self, back: datetime | None, profile: BusinessProfile) -> str | None:
         if back is None:
             return None
@@ -269,13 +285,14 @@ class AgentRuntime:
         """
         state = load_state(conn, conversation_id)
         cart = orders.get_draft(conn, lead_id)
-        if cart is None or not cart.lines or state.step not in CART_STEPS:
+        if cart is None or not cart.lines or state.step not in CART_STEPS or state.deadline:
             return None
         lead = lead_core.get_lead(conn, lead_id)
         profile, replies = self._replies_for("whatsapp")
         lang = cast(Language, profile.language(state.language))
         text = replies.followup(
-            cart, lead.name, bool(lead.address), bool(lead.pincode), state.step, stage, lang
+            cart, lead.name, lead_core.plausible_address(lead.address, lead.pincode),
+            bool(lead.pincode), state.step, stage, lang
         )
         return FollowupContent(
             text=text,
@@ -374,6 +391,23 @@ class AgentRuntime:
             if not t.is_open:
                 t.say(r.closed(lang))
 
+        if lead_core.contains_abuse(t.text):
+            t.state.pending = t.pending_in
+            t.say(r.abuse(lang))
+            t.handover = "Abusive or offensive language detected"
+            t.wants_person = True
+            return
+
+        if _IDENTITY_RE.search(t.text):
+            t.state.pending = t.pending_in
+            t.say(r.identity(lang))
+            return
+
+        if _BOOKED_ORDERS_RE.search(t.text):
+            t.state.pending = t.pending_in
+            t.say(r.booked_orders(t.tools.confirmed_orders(), lang))
+            return
+
         picking = bool(t.pending_in and t.pending_in.get("mode") == "add"
                        and t.understanding.bare_number is not None)  # fmt: skip
         if t.hold and (intent in _SELLING_INTENTS or picking):
@@ -383,9 +417,79 @@ class AgentRuntime:
         if t.hold and intent == "human":
             t.say(r.hold_note(lang))
             return
+        s, u = t.state, t.understanding
+        if s.offered_help and intent in ("confirm", "decline"):
+            s.offered_help = False
+            s.pending = t.pending_in
+            if intent == "confirm":
+                t.say(r.human(lang))
+                city = s.destination or "destination pending"
+                t.handover = f"Check expedited delivery: {city}, {s.deadline}"
+                t.wants_person = True
+                s.deadline = None
+            else:
+                s.deadline = None
+                self._advance(t, summary=True)
+            return
+        s.offered_help = False
+        if (
+            not t.hold and intent in ("provide_details", "change_details", "other")
+            and self._name_fragment(t)
+        ):
+            return
+        s.awaiting_surname = False
+        if u.topic == "delivery" and intent in ("policy", "add_item", "product_info", "other"):
+            s.destination = u.destination or s.destination
+            s.deadline = u.deadline or s.deadline
+            if s.deadline and s.step == "awaiting_confirmation":
+                s.step = "review"
+            if intent in ("policy", "other"):
+                s.pending = t.pending_in
+                self._delivery(t, offer=not t.hold)
+                return
         self._answer(t)
+        if u.topic == "delivery" and intent in ("add_item", "product_info") and not t.handover:
+            self._delivery(t, offer=not t.hold and not s.pending)
         if t.hold and intent not in ("opt_out", "opt_in", "thanks", "other"):
             t.say(r.hold_note(lang))
+
+    def _delivery(self, t: _Turn, *, offer: bool) -> None:
+        s = t.state
+        product = self._catalogue.get(s.focus_product_id) if s.focus_product_id else None
+        t.say(t.replies.delivery(t.tools.cart(), product, s.destination, t.lang))
+        if s.deadline:
+            s.offered_help = offer
+            t.say(t.replies.deadline(s.deadline, offer, t.lang))
+
+    def _name_fragment(self, t: _Turn) -> bool:
+        s, u = t.state, t.understanding
+        if s.step != "collecting_address" or t.cover:
+            return False
+        lead = lead_core.get_lead(t.conn, t.lead_id)
+        if not lead.name:
+            return False
+        if re.search(r"\b(?:sending|giving|sent|gave)\b.*\b(?:full )?name\b", t.text, re.I):
+            s.awaiting_surname = False
+            t.say(t.replies.name_check(lead.name, t.lang))
+            return True
+        if not s.awaiting_surname:
+            return False
+        part = t.text.strip()
+        if not u.surname or u.surname.casefold() != part.casefold():
+            return False
+        if not re.fullmatch(r"[^\W\d_]{2,40}", part) or part.casefold() in {
+            "thanks", "hello", "okay", "yes", "no", "sorry", "address", "please", "wait",
+        }:
+            return False
+        if s.destination and part.casefold() == s.destination.casefold():
+            return False
+        s.awaiting_surname = False
+        t.tools.save_details(name=f"{lead.name} {part}")
+        if s.deadline:
+            t.say(t.replies.name_received(f"{lead.name} {part}", t.lang))
+        else:
+            self._advance(t, summary=True)
+        return True
 
     def _deal_locked(self, t: _Turn, cart: orders.Order) -> None:
         """A recorded deal is changed only by a person: say so and ask them."""
@@ -469,8 +573,11 @@ class AgentRuntime:
                 return
             t.tools.clear_cart()
             s.step, s.focus_product_id = "browsing", None
+            s.destination = s.deadline = None
+            s.correcting = None
             t.say(r.cancelled(lang))
         elif intent == "change_details" and u.field:
+            s.correcting = u.field
             s.step = "collecting_name" if u.field == "name" else "collecting_address"
             t.say(r.ask_new(u.field, lang))
         elif intent == "confirm":
@@ -495,7 +602,37 @@ class AgentRuntime:
             t.say(r.removed(removed, lang))
             self._advance(t, summary=True)
         elif intent == "provide_details" and (self._customer_name(t) or u.address or u.pincode):
-            t.tools.save_details(self._customer_name(t), u.address, u.pincode)
+            name = self._customer_name(t)
+            address = u.address if lead_core.plausible_address(u.address, u.pincode) else None
+            if u.address and not address and not name:
+                t.say(r.ask_new("address", lang))
+                s.step = "collecting_address"
+                return
+            saved = lead_core.get_lead(t.conn, t.lead_id)
+            mismatched_city = lead_core.address_city_mismatch(address or saved.address, u.pincode)
+            if u.pincode and (
+                mismatched_city
+                or (
+                    s.destination
+                    and (
+                        lead_core.city_pincode_mismatch(s.destination, u.pincode)
+                        or not lead_core.plausible_address(address or saved.address, u.pincode)
+                    )
+                )
+            ):
+                s.step = "collecting_address"
+                t.say(r.verify_destination(mismatched_city or s.destination or "", u.pincode, lang))
+                if s.deadline:
+                    s.offered_help = True
+                    t.say(r.deadline(s.deadline, True, lang))
+                return
+            s.awaiting_surname = bool(name and len(name.split()) == 1 and not address)
+            if address and u.pincode and s.destination and not s.deadline:
+                # A complete, explicitly supplied address supersedes an earlier enquiry.
+                s.destination = None
+            t.tools.save_details(name, address, u.pincode)
+            if (s.correcting == "name" and name) or (s.correcting == "address" and address):
+                s.correcting = None
             self._advance(t, summary=True)
             if not t.tools.cart():
                 t.say(r.ask_need(lang))
@@ -503,14 +640,15 @@ class AgentRuntime:
             cart = t.tools.cart()
             if cart and cart.lines:
                 lead = lead_core.get_lead(t.conn, t.lead_id)
-                t.say(r.summary(cart, lead.name, lead.address, lead.pincode, lang))
+                address = lead.address if lead.details_complete else None
+                t.say(r.summary(cart, lead.name, address, lead.pincode, lang))
                 self._advance(t, summary=False, summary_shown=True)
             else:
                 t.say(r.cart_empty(lang))
                 t.say(r.ask_need(lang))
         elif intent == "policy" and u.topic:
             t.say(r.policy(u.topic, lang))
-            self._advance(t, summary=False)
+            s.pending = t.pending_in
         elif (intent in ("other", "product_info") and _PRICE_WORDS.search(t.text)
               and (self._deal(t) or self._chat_only_offer(t))):  # fmt: skip
             self._unanswered(t)  # restates the agreed deal or the salesperson's own words
@@ -522,7 +660,8 @@ class AgentRuntime:
             cart = t.tools.cart()
             if cart and cart.lines:  # a returning customer sees where their order stands
                 lead = lead_core.get_lead(t.conn, t.lead_id)
-                t.say(r.summary(cart, lead.name, lead.address, lead.pincode, lang))
+                address = lead.address if lead.details_complete else None
+                t.say(r.summary(cart, lead.name, address, lead.pincode, lang))
                 self._advance(t, summary=False, summary_shown=True)
             else:
                 t.say(r.ask_need(lang))
@@ -543,13 +682,26 @@ class AgentRuntime:
             s.step = "browsing"
             return
         lead = lead_core.get_lead(t.conn, t.lead_id)
-        if not lead.name:
+        if s.deadline or t.understanding.topic == "delivery":
+            s.step = "collecting_name" if not lead.name else "collecting_address"
+            if lead.details_complete:
+                s.step = "review"
+            if t.understanding.topic != "delivery":
+                if t.understanding.name and lead.name and not lead.address:
+                    t.say(r.name_received(lead.name, lang))
+                else:
+                    self._delivery(t, offer=True)
+            return
+        if s.correcting:
+            s.step = "collecting_name" if s.correcting == "name" else "collecting_address"
+            t.say(r.ask_new(s.correcting, lang))
+        elif not lead.name:
             s.step = "collecting_name"
             t.say(r.ask_name(lang))
-        elif not lead.address:
+        elif not lead_core.plausible_address(lead.address, lead.pincode):
             s.step = "collecting_address"
             t.say(r.ask_address(lead.name, lang))
-        elif not lead.pincode:
+        elif not lead.details_complete:
             s.step = "collecting_address"
             t.say(r.ask_pincode(lang))
         else:
@@ -572,7 +724,10 @@ class AgentRuntime:
         r, lang, s = t.replies, t.lang, t.state
         cart = t.tools.cart()
         lead = lead_core.get_lead(t.conn, t.lead_id)
-        ready = cart is not None and bool(cart.lines) and lead.details_complete
+        ready = (
+            cart is not None and bool(cart.lines) and lead.details_complete
+            and not s.deadline and not s.correcting
+        )
         held = self._held_for(t)
         if held is not None and ready and t.step_before == "awaiting_confirmation":
             # Keep warm: the salesperson who negotiated gives the final confirmation.
@@ -587,6 +742,7 @@ class AgentRuntime:
         elif t.step_before == "awaiting_confirmation" and ready:
             order = t.tools.confirm_order()
             s.step, s.focus_product_id = "ordered", None
+            s.destination = None
             t.order_confirmed = True
             t.say(r.confirmed(order, lead.name or "", lang))
             limit = t.profile.handover.order_total_above

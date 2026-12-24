@@ -53,7 +53,7 @@ def completion(**fields: Any) -> httpx.Response:
 
 
 def gateway(handler: Handler) -> AzureFoundryGateway:
-    return AzureFoundryGateway(make_client(handler), "gpt-5.4-mini")
+    return AzureFoundryGateway(make_client(handler), "gpt-6-luna")
 
 
 def test_text_request_follows_the_v1_chat_completions_contract() -> None:
@@ -69,7 +69,7 @@ def test_text_request_follows_the_v1_chat_completions_contract() -> None:
     assert str(request.url) == "https://res.openai.azure.com/openai/v1/chat/completions"
     assert request.headers["api-key"] == "test-key"
     body = json.loads(request.content)
-    assert body["model"] == "gpt-5.4-mini"
+    assert body["model"] == "gpt-6-luna"
     assert body["max_completion_tokens"] == 2000
     assert "temperature" not in body and "reasoning_effort" not in body
     assert body["response_format"]["type"] == "json_schema"
@@ -151,6 +151,19 @@ def test_model_output_is_validated() -> None:
         UnderstandRequest("hmm", expecting="name")
     )
     assert empty.intent == "other"  # claimed details but gave none
+
+
+def test_delivery_slots_are_independent_and_details_must_come_from_this_message() -> None:
+    mixed = gateway(lambda _: completion(
+        intent="add_item", topic="delivery", destination="Surat", deadline="tomorrow", quantity=2
+    )).understand(UnderstandRequest("I need 2 lamps in Surat tomorrow"))
+    assert (mixed.intent, mixed.quantity, mixed.topic) == ("add_item", 2, "delivery")
+    assert (mixed.destination, mixed.deadline) == ("Surat", "tomorrow")
+    invented = gateway(lambda _: completion(
+        intent="provide_details", name="Asha", address="14 Lake Road, Mysuru", pincode="570001"
+    )).understand(UnderstandRequest("I was sending you my full name", expecting="address"))
+    assert invented.intent == "other"
+    assert not (invented.name or invented.address or invented.pincode)
 
 
 def test_failures_are_classified_for_retry() -> None:

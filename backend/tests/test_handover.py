@@ -11,6 +11,26 @@ from test_workday import get, give, lead_of, send
 HUMAN = "I want to talk to a real person"
 
 
+def test_simulator_receipt_links_scoped_handoff_and_reply_authors(followups: Harness) -> None:
+    h = followups
+    assert h.signed_post(h.message(HUMAN, msg_id="wamid.receipt")).status_code == 200
+    h.worker.drain()
+    path = "/simulator/chat?message_id=wamid.receipt"
+    # Automatic handover routes directly to the first available salesperson (Riya).
+    routed = get(h, "riya", path).json()
+    assert routed["accessible"] is True
+    assert routed["answering"]["answering"] == "staff"
+    assert routed["answering"]["staff"] == "Riya"
+    actions = {entry["action"] for entry in routed["trace"]}
+    assert {"conversation.request", "conversation.handover"} <= actions
+    assert act(h, "riya", "messages", {"body": "Hi there"}).json()["outcome"] == "sent"
+    view = get(h, "riya", path).json()
+    assert view["authors"] == {"wamid.out.1": "AI Agent", "wamid.out.2": "Riya"}
+    assert view["answering"]["staff"] == "Riya"
+    assert get(h, "karan", path).json() == {"accessible": False}
+    assert get(h, "riya", "/simulator/chat?message_id=wamid.out.2").json() == {"accessible": False}
+
+
 def quiet(h: Harness, text: str) -> None:
     """A customer message that is expected to get no reply right now."""
     before = len(h.adapter.sent)
@@ -37,25 +57,16 @@ def pending_kinds(h: Harness) -> list[str]:
     return [r["kind"] for r in rows if r["status"] == "pending"]
 
 
-def test_the_agent_holds_then_riya_takes_over_and_the_agent_covers_her_meeting(
+def test_automatic_handover_routes_sales_then_manager_then_agent(
     followups: Harness,
 ) -> None:
     h = followups
     h.say("Hi")
     h.say("I want a vase")
-    h.say(HUMAN)
-    assert chat(h)["answering"]["answering"] == "holding"
-
-    held = h.say("2")  # a selling step while a person is on the way: noted, nothing changes
-    assert "take this forward" in held
-    assert chat(h)["step"] != "collecting_name"
-    assert "team will reply here shortly" in h.say("What is your return policy?")
-
-    give(h, "riya", PHONE)
-    taken = act(h, "riya", "takeover")
-    assert taken.status_code == 200, taken.text
-    assert taken.json()["answering"] == {**taken.json()["answering"], "answering": "staff"}
-    assert get(h, "riya", "/workday").json()["todo_total"] == 0  # the handover task is done
+    routed = h.say(HUMAN)
+    assert "Riya" in routed
+    assert chat(h)["answering"]["answering"] == "staff"
+    assert chat(h)["answering"]["staff"] == "Riya"
     assert pending_kinds(h) == []  # no cart reminders over Riya's head
 
     quiet(h, "Hello?")  # Riya is available: she answers, not the agent
@@ -67,12 +78,19 @@ def test_the_agent_holds_then_riya_takes_over_and_the_agent_covers_her_meeting(
     mine = chat(h)["messages"][-1]
     assert (mine["purpose"], mine["author"], mine["status"]) == ("staff", "Riya", "sent")
 
+    # Riya goes into a meeting while Satinder (manager) is available: escalates to Satinder.
     meeting = send(h, "riya", "PUT", "/me/presence", {"meeting_minutes": 60})
     assert meeting.json()["reason"] == "meeting"
-    covered = h.say("Is the large one in stock?")
-    assert covered.startswith("Riya from our team is in a meeting right now.")
+    quiet(h, "Is the large one in stock?")
+    assert chat(h)["answering"]["answering"] == "staff"
+    assert chat(h)["answering"]["staff"] == "Satinder"
+
+    # When the manager is also in a meeting, the AI agent steps in to cover.
+    send(h, "satinder", "PUT", "/me/presence", {"meeting_minutes": 60})
+    covered = h.say("And do you deliver to Pune?")
+    assert covered.startswith("Satinder from our team is in a meeting right now.")
     assert "I can see your conversation so far" in covered
-    assert "in a meeting" not in h.say("And do you deliver to Pune?")  # told once
+    assert "in a meeting" not in h.say("What is your return policy?")  # told once
     assert chat(h)["answering"]["answering"] == "covering"
 
     chat_id = chat(h)["id"]
@@ -82,8 +100,8 @@ def test_the_agent_holds_then_riya_takes_over_and_the_agent_covers_her_meeting(
     assert ("salesperson", "Hi Asha, Riya here. Which colour do you like?") in history
     assert history[-1][0] == "customer"
 
-    send(h, "riya", "PUT", "/me/presence", {"meeting_minutes": 0})
-    quiet(h, "Ok thanks, I will wait for Riya")  # back from the meeting: the chat is hers again
+    send(h, "satinder", "PUT", "/me/presence", {"meeting_minutes": 0})
+    quiet(h, "Ok thanks, I will wait")  # Satinder back from meeting: chat is theirs again
     h.clock.advance(minutes=14)
     h.worker.drain()
     assert pending_kinds(h) == [ownership.STAFF_IDLE]
@@ -91,7 +109,26 @@ def test_the_agent_holds_then_riya_takes_over_and_the_agent_covers_her_meeting(
     h.clock.advance(minutes=2)
     h.worker.drain()
     assert len(h.adapter.sent) == before + 1
-    assert h.adapter.sent[-1].body.startswith("Sorry for the wait. Riya from our team")
+    assert h.adapter.sent[-1].body.startswith("Sorry for the wait. Satinder from our team")
+
+
+def test_handover_falls_back_to_manager_then_agent_when_team_unavailable(
+    followups: Harness,
+) -> None:
+    h = followups
+    # All salespeople in meetings -> routes automatically to manager (Satinder).
+    send(h, "riya", "PUT", "/me/presence", {"meeting_minutes": 60})
+    send(h, "karan", "PUT", "/me/presence", {"meeting_minutes": 60})
+    reply = h.say(HUMAN)
+    assert "Satinder" in reply
+    assert chat(h)["answering"]["staff"] == "Satinder"
+
+    # Hand back to agent, put manager in a meeting too -> stays with agent.
+    act(h, "satinder", "handback")
+    send(h, "satinder", "PUT", "/me/presence", {"meeting_minutes": 60})
+    fallback = h.say(HUMAN)
+    assert "not available right now" in fallback
+    assert chat(h)["answering"]["answering"] == "agent"
 
 
 def test_after_office_hours_the_agent_covers_until_riya_is_back(followups: Harness) -> None:
@@ -109,15 +146,17 @@ def test_after_office_hours_the_agent_covers_until_riya_is_back(followups: Harne
     assert chat(h)["answering"]["answering"] == "staff"
 
 
-def test_a_request_for_a_person_nobody_picks_up_goes_back_to_selling(followups: Harness) -> None:
+def test_a_request_for_a_person_when_everyone_is_away_keeps_selling(followups: Harness) -> None:
     h = followups
+    send(h, "riya", "PUT", "/me/presence", {"meeting_minutes": 60})
+    send(h, "karan", "PUT", "/me/presence", {"meeting_minutes": 60})
+    send(h, "satinder", "PUT", "/me/presence", {"meeting_minutes": 60})
     h.say("I want a vase")
-    h.say(HUMAN)
-    h.clock.advance(minutes=16)
-    late = h.say("2")
-    assert late.startswith("Our team hasn't been able to pick this up yet")
-    assert chat(h)["step"] == "collecting_name"  # the order moved on
-    assert "pick this up" not in h.say("Asha")
+    reply = h.say(HUMAN)
+    assert "not available right now" in reply
+    assert chat(h)["answering"]["answering"] == "agent"
+    assert "Added" in h.say("2")
+    assert chat(h)["step"] == "collecting_name"  # the order moved on without getting stuck
 
 
 def test_handing_back_lets_the_agent_answer_a_waiting_customer(followups: Harness) -> None:
@@ -163,6 +202,7 @@ def test_riya_records_a_deal_and_the_agent_holds_to_it_while_she_is_away(
     assert (cart["deal_by"], cart["discount"], cart["total"]) == ("Riya", 3746, 21229)
 
     send(h, "riya", "PUT", "/me/presence", {"meeting_minutes": 60})
+    send(h, "satinder", "PUT", "/me/presence", {"meeting_minutes": 60})
     terms = h.say("What was the final price?")
     assert "in a meeting" in terms and "Total: ₹21,229" in terms
     assert "can't change it" in h.say("Make it 30 sets please")

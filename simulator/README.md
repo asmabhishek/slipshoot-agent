@@ -17,7 +17,7 @@ npm start
 
 Open <http://127.0.0.1:4174> and choose **WhatsApp Business**. Set `$env:SIM_PORT` before startup to override the port. Use only synthetic data or redacted fixtures. The simulator binds to `127.0.0.1`, refuses production mode, and sends callbacks only to numeric loopback URLs without following redirects. Settings, messages and recent webhook history are held in memory and reset on restart. Changing the business identity also clears message history and active windows.
 
-1. Set the business account and phone IDs, test app secret, test access and verification tokens, callback URL, and approved template names/languages in the UI. Blank credential fields keep the current values. Defaults are `sim-app-secret`, `sim-access-token`, and `sim-verify-token`; do not use live credentials.
+1. Open **Settings → Business configuration** to set the business account and phone IDs, test app secret, test access and verification tokens, callback URL, and approved template names/languages. Blank credential fields keep the current values. Defaults are `sim-app-secret`, `sim-access-token`, and `sim-verify-token`; do not use live credentials.
 2. Use **Verify saved callback** to send Meta's `hub.mode`, `hub.verify_token`, and `hub.challenge` query parameters. The handler must return the challenge as plain text. You can also leave the callback blank and inspect events in the UI.
 3. Send a synthetic enquiry. Choose text or an image reference, optionally enter a Meta ad ID, and use a backdated first message to test an expired conversation. Configure the local client with the simulator's base URL and test bearer token, preserving the Graph API path. For example, after the default prospect has sent a recent enquiry:
 
@@ -27,7 +27,16 @@ Open <http://127.0.0.1:4174> and choose **WhatsApp Business**. Set `$env:SIM_POR
      -Body '{"messaging_product":"whatsapp","to":"12025550123","type":"text","text":{"body":"Thanks for your enquiry!"}}'
    ```
 
-4. Refresh the UI and emit `sent`, `delivered`, `read` or `failed` for a reply. Statuses are manual by default so you can send them out of order; set **Automatic delivery updates** to On (or `SIM_AUTO_STATUS=1`) to emit `sent`, `delivered` and `read` after each accepted reply, as the real platform does. The **Conversations** panel refreshes every two seconds and shows each prospect's thread, message statuses and whether the 24-hour window is open. Replay a webhook to resend the exact payload and message ID. Configure a callback delay or inject a `429`/`503` send failure from the settings panel.
+4. Open **Settings → Webhook history** to replay an event or emit `sent`, `delivered`, `read` or `failed` for a reply. Statuses are manual by default; set **Automatic delivery updates** to On (or `SIM_AUTO_STATUS=1`) for automatic progression. Both panes refresh every two seconds. Use Business configuration to delay callbacks or inject `429`/`503` errors.
+
+### Testing a handoff
+
+Start the backend and simulator in separate terminals with [run.ps1](../scripts/run.ps1) and [simulator.ps1](../scripts/simulator.ps1). Restart both after updating the code. Use the local backend with the simulator, worker and WhatsApp outbound enabled. **Sample scenarios** open a separate scripted demo and never affect live tests.
+
+1. Choose a customer or **Add new prospect**. Names, numbers and optional first-message ad IDs persist in the ignored `simulator/data/prospects.json` file. Both panes follow that number. Only the simulator's recent messages are displayed; backend records have their own lifetime.
+2. Send “I want to talk to a real person” on the left. Use the three-dot menu for ad ID, message age or an image media ID. Attachments are downloadable in both panes for this tab's lifetime; the backend receives a text reference, not the file bytes.
+3. On the right select the manager, choose **Assign**, then switch to the assigned salesperson. Use **Take over** or send a reply. The backend enforces assignment, availability and contact policy. Customer-side author labels are off by default.
+4. During working hours, send another customer message to see the agent stay silent. Set a 30-minute meeting and send again to see the agent cover. Return to the working schedule or **Hand back**. Presence changes apply to that staff member across local chats. The centre panel shows backend ownership and audit events.
 
 ### Connect it to the backend
 
@@ -86,6 +95,16 @@ To add a channel such as Instagram or email:
 5. Add `test/<id>.test.js` for the API contract.
 
 API paths must not overlap. WhatsApp currently claims every `/v{major}.{minor}/` path. If you add another Graph API provider, such as Instagram or Messenger, narrow `ownsApiPath` to the configured IDs or move shared Graph routing into a common provider.
+
+### Delivery and handoff test
+
+Use a new synthetic prospect. The live simulator writes to the configured backend.
+
+1. Send `I need 2 cushion covers, how many shipping days for Guwahati, by Diwali?` Check for sizes, a 4-6 working day estimate and no guaranteed date.
+2. Choose `2`. With the sample catalogue, two 50 x 50 sets cost ₹1,998 and delivery is free. The choice is a size, not a new quantity.
+3. Send `Asha`, then `Rao`, then `I was sending you my full name`. The agent should acknowledge Asha Rao, not save the clarification as an address.
+4. Ask `Can you deliver in 2 days?` A PIN alone must not produce an order summary. Reply `YES` to the offer of help and check the salesperson pane for handoff. The order remains a draft.
+5. To test standard delivery instead, reply `NO` to the offer, give a full address and six-digit PIN, and inspect the summary. Only confirm with a separate `YES` if you intend to create a test order.
 
 ## Lead sources in the requirements
 

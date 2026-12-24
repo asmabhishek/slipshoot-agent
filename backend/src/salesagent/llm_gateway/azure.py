@@ -49,7 +49,10 @@ _INTENTS: tuple[Intent, ...] = (
 _SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["intent", "language", "quantity", "topic", "field", "name", "address", "pincode"],
+    "required": [
+        "intent", "language", "quantity", "topic", "field", "name", "address", "pincode",
+        "destination", "deadline", "surname",
+    ],
     "properties": {
         "intent": {"type": "string", "enum": list(_INTENTS)},
         "language": {"type": ["string", "null"], "enum": ["en", "hi", "hinglish", None]},
@@ -59,6 +62,9 @@ _SCHEMA: dict[str, Any] = {
         "name": {"type": ["string", "null"]},
         "address": {"type": ["string", "null"]},
         "pincode": {"type": ["string", "null"]},
+        "destination": {"type": ["string", "null"]},
+        "deadline": {"type": ["string", "null"]},
+        "surname": {"type": ["string", "null"]},
     },
 }
 
@@ -102,16 +108,24 @@ Return these fields:
 letters; null if the message is too short to tell.
 - quantity: the number of items wanted, 1 to 99. Never use sizes (40 x 40, 35 cm), pincodes or \
 phone numbers. null if not stated.
-- topic: for policy only, else null.
+- topic: also set delivery for a shipping question or deadline alongside a purchase.
+  When buying AND asking about shipping, keep add_item and the item quantity. Days are not items.
+- destination: verbatim city from a delivery enquiry, not a complete address, else null.
+- deadline: verbatim requested delivery time or urgency (e.g. "Diwali", "2 days", "tomorrow"),
+  not an ordinary shipping duration question. Otherwise null.
+- surname: verbatim continuation of a first name just sent in a separate message, else null.
+  Use provide_details for a surname even when expecting an address. Never infer missing words.
 - field: for change_details only ("name" or "address"), else null.
 - name: the customer's own name if they state it, or if "expecting" is "name" and the message is \
 a name. Otherwise null.
 - address: the delivery address if the message gives one, or if "expecting" is "address" and the \
-message is an address. Otherwise null.
+message is an address. Copy only actual postal details from the current message. A clarification,
+name fragment, delivery question, city alone or PIN alone is never an address. Otherwise null.
 - pincode: the 6-digit Indian pincode if present, else null.
 
 If "expecting" is "name" or "address" and the message answers that question, use \
-provide_details. A question, or a wish to buy something, is never provide_details."""
+provide_details. A question, or a wish to buy something, is never provide_details.
+If explaining that they were giving their name, do not invent details or change their address."""
 
 _PINCODE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
 
@@ -323,7 +337,26 @@ class AzureFoundryGateway:
         quantity = data.get("quantity")
         if not isinstance(quantity, int) or isinstance(quantity, bool) or not 1 <= quantity <= 99:
             quantity = None
+
+        def quote(key: str, limit: int) -> str | None:
+            value = data.get(key)
+            if (
+                isinstance(value, str) and 0 < len(value.strip()) <= limit
+                and value.strip().casefold() in request.text.casefold()
+            ):
+                return value.strip()
+            return None
+
+        deadline = quote("deadline", 60)
+        if deadline and quantity and re.search(rf"\b{quantity}\b", deadline):
+            remaining = request.text.casefold().replace(deadline.casefold(), "", 1)
+            if not re.search(rf"\b{quantity}\b", remaining):
+                quantity = None
+        destination = quote("destination", 60)
+        surname = quote("surname", 40)
         topic = data.get("topic") if intent == "policy" else None
+        if deadline or data.get("topic") == "delivery":
+            topic = "delivery"
         field = data.get("field") if intent == "change_details" else None
         if intent == "policy" and topic not in ("delivery", "returns", "payment"):
             intent, topic = "other", None
@@ -332,19 +365,13 @@ class AzureFoundryGateway:
 
         name = address = pincode = None
         if intent == "provide_details":
-            raw_name, raw_address = data.get("name"), data.get("address")
-            if isinstance(raw_name, str) and 0 < len(raw_name.strip()) <= 60:
-                name = None if any(c.isdigit() for c in raw_name) else raw_name.strip()
-            if isinstance(raw_address, str) and 6 <= len(raw_address.strip()) <= 300:
-                address = raw_address.strip()
-            raw_pin = data.get("pincode")
+            name = quote("name", 60)
+            if name and any(c.isdigit() for c in name):
+                name = None
+            address = quote("address", 300)
             found = _PINCODE.search(request.text)
-            pincode = (
-                raw_pin
-                if isinstance(raw_pin, str) and _PINCODE.fullmatch(raw_pin)
-                else (found.group() if found else None)
-            )
-            if not (name or address or pincode):
+            pincode = found.group() if found else None
+            if not (name or address or pincode or surname):
                 intent = "other"
         return Understanding(
             intent=intent,
@@ -355,6 +382,9 @@ class AzureFoundryGateway:
             name=name,
             address=address,
             pincode=pincode,
+            destination=destination,
+            deadline=deadline,
+            surname=surname,
         )
 
 

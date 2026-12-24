@@ -177,15 +177,17 @@ def test_only_enabled_languages_need_text() -> None:
     assert profile.languages == ("en",)
 
 
-def test_product_answers_come_from_the_catalogue_and_cite_the_product(chat: Chat) -> None:
+def test_product_answers_use_catalogue_names_not_internal_codes(chat: Chat) -> None:
     reply = chat("how much is the mirror?")
-    assert "₹2,199" in reply.text and "DEC-MIRR-01" in reply.text
+    assert "₹2,199" in reply.text and "Round Wooden-Frame Mirror" in reply.text
+    assert "DEC-" not in reply.text
 
 
 def test_ambiguous_product_asks_the_customer_to_choose(chat: Chat) -> None:
     reply = chat("price of lamp")
-    assert "DEC-LAMP-01" in reply.text and "DEC-LAMP-02" in reply.text
-    assert "Brass Diya Table Lamp [DEC-LAMP-02]" in chat("2").text
+    assert "Rattan Woven Pendant Lamp" in reply.text and "Brass Diya Table Lamp" in reply.text
+    assert "DEC-" not in reply.text
+    assert "Brass Diya Table Lamp" in chat("2").text
 
 
 def test_selecting_an_option_after_an_add_request_adds_that_item(chat: Chat) -> None:
@@ -371,8 +373,81 @@ def test_question_while_asked_for_address_is_answered_not_saved_as_address(chat:
     for line in ("1 mirror", "Dev Patel"):
         chat(line)
     reply = chat("what are the delivery charges?")
-    assert "4-7 working days" in reply.text
+    assert "5-7 working days" in reply.text and "free" in reply.text
     assert reply.step == "collecting_address"
+
+
+def test_corrupt_legacy_order_requires_a_new_address_and_summary(chat: Chat) -> None:
+    for text in ("1 mirror", "Dev Patel", "14 Lake Road, Mysuru 570001"):
+        chat(text)
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        conn.execute("UPDATE lead SET address = 'I was sending you my full name'")
+    assert chat("YES").step == "collecting_address"
+    assert not confirmed(chat)
+    summary = chat("12 MG Road, Bengaluru 560001")
+    assert summary.step == "awaiting_confirmation" and "12 MG Road" in summary.text
+    assert chat("YES").order_confirmed
+
+
+def test_urgent_delivery_yes_is_help_not_an_order(chat: Chat) -> None:
+    for text in ("1 mirror", "Dev Patel", "14 Lake Road, Mysuru 570001"):
+        chat(text)
+    assert "2 days" in chat("Can you deliver in 2 days?").text
+    assert chat("YES").wants_person and not confirmed(chat)
+    assert not chat("YES").order_confirmed
+
+
+def test_new_address_cannot_reuse_an_old_pin(chat: Chat) -> None:
+    for text in ("1 mirror", "Dev Patel", "14 Lake Road, Mysuru 570001", "change address"):
+        chat(text)
+    assert chat("I will send it in 2 hours").step == "collecting_address"
+    assert chat("Lake View Apartments, Green Park, Delhi").step == "collecting_address"
+    summary = chat("110016")
+    assert summary.step == "awaiting_confirmation" and "570001" not in summary.text
+
+
+def test_delivery_interruption_preserves_selection_and_standard_checkout(chat: Chat) -> None:
+    chat("I need 2 cushions")
+    chat("Can you deliver tomorrow?")
+    assert "₹1,998" in chat("2").text
+    assert chat("no").step == "collecting_name"
+    chat("Asha")
+    chat("Rao")
+    assert "Asha Rao" in chat("14 Lake Road, Mysuru 570001").text
+    assert chat("YES").order_confirmed
+
+
+def test_abusive_language_and_profane_address_are_rejected_and_escalated(chat: Chat) -> None:
+    chat("1 mirror")
+    chat("Dev Patel")
+    bad = chat("Testmony 123, Highland Fuck india 201002")
+    assert bad.wants_person and "respectful" in bad.text
+    assert bad.step == "collecting_address"
+    assert not chat("YES").order_confirmed
+    with chat.db.transaction() as conn:  # type: ignore[attr-defined]
+        lead = lead_core.get_lead(conn, chat.lead_id)  # type: ignore[attr-defined]
+        assert lead.address is None and lead.pincode is None
+    insult = chat("where is your team idiot")
+    assert insult.wants_person and "respectful" in insult.text
+
+
+def test_identity_question_and_booked_orders_are_answered_clearly(chat: Chat) -> None:
+    for text in ("1 mirror", "Dev Patel", "14 Lake Road, Mysuru 570001", "YES"):
+        chat(text)
+    identity = chat("Are you agent")
+    assert "AI assistant" in identity.text and "person" in identity.text
+    booked = chat("I am talking about orders already booked with you.")
+    assert "ORD-" in booked.text and "Round Wooden-Frame Mirror" in booked.text
+
+
+def test_city_and_pincode_mismatch_is_flagged(chat: Chat) -> None:
+    chat("I need 2 cushions for Guwahati")
+    chat("2")
+    chat("Asha Rao")
+    mismatch = chat("14 Lake Road, Guwahati 201002")
+    assert "201002" in mismatch.text and "Guwahati" in mismatch.text
+    assert mismatch.step == "collecting_address"
+    assert not chat("YES").order_confirmed
 
 
 def test_opt_out_and_opt_in_phrases_are_understood_in_three_languages() -> None:
