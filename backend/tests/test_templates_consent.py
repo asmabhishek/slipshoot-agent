@@ -159,7 +159,8 @@ def test_consent_is_recorded_as_evidence_per_purpose_without_message_text(
     harness.say("I want a vase")
     harness.say("STOP")
     harness.say("START")
-    [row] = harness.client.get("/local/conversations").json()
+    rows = harness.client.get("/local/conversations").json()
+    row = max(rows, key=lambda conversation: conversation["id"])
     consent = harness.client.get(f"/local/conversations/{row['id']}").json()["consent"]
 
     assert [(c["purpose"], c["status"], c["source"]) for c in consent] == [

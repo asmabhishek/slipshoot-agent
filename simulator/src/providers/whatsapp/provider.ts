@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, json, object, readJson, string } from "../../core/http.js";
 import { callbackUrl, deliverWebhook, verifyWebhook } from "../../core/webhooks.js";
@@ -51,6 +54,7 @@ interface WebhookEvent {
 }
 
 interface ChatMessage {
+  adId?: string;
   id: string;
   contact: string;
   direction: "inbound" | "outbound";
@@ -90,7 +94,49 @@ export interface WhatsAppDefaults {
   templates: string;
 }
 
-export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {}): ChannelProvider {
+function prospect(data: Record<string, unknown>) {
+  return {
+    phone: phone(data.phone, "prospect phone"),
+    name: string(data.name, "prospect name").trim(),
+    adId: data.adId === "" ? "" : numericId(data.adId, "Meta ad ID"),
+  };
+}
+
+function loadProspects(path: string) {
+  const entries: unknown = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [
+    { name: "Test Prospect", phone: "12025550123", adId: "" },
+    { name: "Meera Kapoor", phone: "12025550124", adId: "" },
+  ];
+  if (!Array.isArray(entries) || !entries.length) throw new Error("Invalid simulator prospect list.");
+  return entries.map((entry: unknown) => prospect(object(entry)));
+}
+
+async function local(webhook: string, route: string, user: string, method = "GET", data?: object) {
+  if (!webhook) throw new HttpError(400, "Configure the local backend webhook first.");
+  const base = callbackUrl(webhook);
+  if (base.pathname !== "/webhooks/whatsapp") throw new HttpError(400, "Not a sales backend webhook.");
+  const response = await fetch(new URL(`/local/${route}`, base), {
+    method, redirect: "error", signal: AbortSignal.timeout(12000),
+    headers: { "X-Local-User": user, "X-Local-Admin": "1", "Content-Type": "application/json" },
+    ...(data ? { body: JSON.stringify(data) } : {}),
+  }).catch((error: unknown) => {
+    if (!(error instanceof TypeError || error instanceof DOMException)) throw error;
+    throw new HttpError(502, "Cannot reach the local sales backend. Check the webhook and backend process.");
+  });
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new HttpError(502, "Expected JSON from the local sales backend.");
+  }
+  const result: unknown = await response.json();
+  if (!response.ok) {
+    const detail = object(result).detail;
+    throw new HttpError(response.status, typeof detail === "string" ? detail : `Backend error ${response.status}`);
+  }
+  return result;
+}
+
+export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {},
+  file = fileURLToPath(new URL("../../../data/prospects.json", import.meta.url))): ChannelProvider {
+  const prospects = loadProspects(file);
   let config = {
     accountId: "100000000000001",
     phoneNumberId: "100000000000002",
@@ -189,16 +235,64 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {}): Channe
   }
 
   async function handleControl(req: IncomingMessage, res: ServerResponse, action: string): Promise<boolean> {
-    if (!["state", "config", "verify", "inbound", "status", "replay"].includes(action)) return false;
+    if (!["state", "config", "verify", "inbound", "status", "replay", "prospect", "staff"].includes(action)) return false;
     if (action === "state") {
       if (req.method !== "GET") throw new HttpError(405, "Use GET for simulator state.");
-      json(res, 200, { config: settings(), sent: [...sent.values()].reverse(),
+      json(res, 200, { config: settings(), prospects, sent: [...sent.values()].reverse(),
         events: [...events.values()].reverse(), readInboundIds: [...read], conversations: conversations() });
       return true;
     }
     if (req.method !== "POST") throw new HttpError(405, "Use POST for this simulator action.");
     const body = await readJson(req);
     switch (action) {
+      case "prospect": {
+        const entry = prospect(body);
+        if (prospects.some((p) => p.phone === entry.phone)) throw new HttpError(409, "Phone already saved.");
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(`${file}.tmp`, JSON.stringify([...prospects, entry], null, 2));
+        renameSync(`${file}.tmp`, file);
+        prospects.push(entry);
+        json(res, 201, entry);
+        return true;
+      }
+      case "staff": {
+        const { webhook } = config;
+        if (body.op === "users") {
+          json(res, 200, await local(webhook, "users", ""));
+          return true;
+        }
+        const user = string(body.user, "staff ID");
+        if (!/^[a-z0-9_-]+$/i.test(user)) throw new HttpError(400, "Invalid staff ID.");
+        if (body.op === "meeting") {
+          if (body.minutes !== 0 && body.minutes !== 30) throw new HttpError(400, "Choose 0 or 30 minutes.");
+          json(res, 200, await local(webhook, "me/presence", user, "PUT", { meeting_minutes: body.minutes }));
+          return true;
+        }
+        const receipt = body.receipt ? chat.get(string(body.receipt, "receipt")) : undefined;
+        if (body.receipt && receipt?.direction !== "inbound") throw new HttpError(400, "Unknown inbound receipt.");
+        const lookup = receipt ? local(webhook, `simulator/chat?message_id=${encodeURIComponent(receipt.id)}`, user) : null;
+        if (body.op === "view") {
+          const [thread, presence] = await Promise.all([lookup, local(webhook, "me/presence", user)]);
+          json(res, 200, { thread, presence });
+          return true;
+        }
+        const thread = object(await lookup);
+        if (!thread.accessible || !Number.isSafeInteger(thread.id) || !Number.isSafeInteger(thread.lead_id)) {
+          throw new HttpError(403, "Conversation unavailable for this user.");
+        }
+        if (body.op === "assign") {
+          await local(webhook, `leads/${thread.lead_id}/assignee`, user, "PUT",
+            { assigned_to: string(body.name, "salesperson") });
+        } else if (body.op === "takeover" || body.op === "handback" || body.op === "messages") {
+          const result = object(await local(webhook, `conversations/${thread.id}/${body.op}`, user, "POST",
+            body.op === "messages" ? { body: string(body.text, "message", 1000) } : {}));
+          if (body.op === "messages" && result.outcome !== "sent") {
+            throw new HttpError(409, `Message not sent: ${result.outcome}`);
+          }
+        } else throw new HttpError(400, "Unknown staff action.");
+        json(res, 200, { ok: true });
+        return true;
+      }
       case "config": {
         const webhook = body.webhook === "" ? "" : callbackUrl(string(body.webhook, "webhook", 2048)).href;
         const templates = typeof body.templates === "string" ? body.templates.trim() : null;
@@ -269,7 +363,7 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {}): Channe
         const id = messageId();
         lastInbound.set(from, Math.max(lastInbound.get(from) ?? 0, time));
         inbound.add(id);
-        record({ id, contact: from, direction: "inbound", time, status: "received",
+        record({ id, contact: from, direction: "inbound", time, status: "received", adId: String(body.adId),
           summary: (type === "text" ? content : `[Image ${content}]`) + (body.adId === "" ? "" : " (from Meta ad)") });
         const message = type === "text" ? { text: { body: content } } : {
           image: body.sha256 === undefined

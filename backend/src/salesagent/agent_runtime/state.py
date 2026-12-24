@@ -4,9 +4,9 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict, cast
 
-from salesagent.llm_gateway import Language
+from salesagent.llm_gateway import Field, Language
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_state (
@@ -73,6 +73,11 @@ class AgentState:
     language: Language | None = None
     pending: NumberedOptions | None = None
     focus_product_id: str | None = None
+    destination: str | None = None
+    deadline: str | None = None
+    offered_help: bool = False
+    awaiting_surname: bool = False
+    correcting: Field | None = None
 
     @property
     def is_new(self) -> bool:
@@ -85,16 +90,30 @@ def load_state(conn: sqlite3.Connection, conversation_id: int) -> AgentState:
     ).fetchone()
     if row is None:
         return AgentState(conversation_id)
+    pending = json.loads(row["pending"]) if row["pending"] else {}
+    # Older rows contain just a product/variant choice, without checkout context.
+    context = pending.pop("checkout", {})
     return AgentState(
         conversation_id,
         row["step"],
         row["language"],
-        json.loads(row["pending"]) if row["pending"] else None,
+        cast(NumberedOptions, pending) if pending else None,
         row["focus_product_id"],
+        **context,
     )
 
 
 def save_state(conn: sqlite3.Connection, state: AgentState) -> None:
+    pending = dict(state.pending or {})
+    context = {
+        "destination": state.destination,
+        "deadline": state.deadline,
+        "offered_help": state.offered_help,
+        "awaiting_surname": state.awaiting_surname,
+        "correcting": state.correcting,
+    }
+    if any(context.values()):
+        pending["checkout"] = context
     conn.execute(
         "INSERT INTO agent_state (conversation_id, step, language, pending, focus_product_id, "
         "updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (conversation_id) DO UPDATE SET "
@@ -104,7 +123,7 @@ def save_state(conn: sqlite3.Connection, state: AgentState) -> None:
             state.conversation_id,
             state.step,
             state.language,
-            json.dumps(state.pending) if state.pending else None,
+            json.dumps(pending) if pending else None,
             state.focus_product_id,
             datetime.now(UTC).isoformat(),
         ),

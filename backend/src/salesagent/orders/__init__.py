@@ -5,6 +5,8 @@ on each line, and the platform never takes payment.
 """
 
 from salesagent.orders.orders import (
+    MAX_DISCOUNT_PCT,
+    MIGRATIONS,
     SCHEMA,
     Line,
     Order,
@@ -15,11 +17,16 @@ from salesagent.orders.orders import (
     get_draft,
     get_or_create_draft,
     list_confirmed,
+    list_for_lead,
+    order_totals,
     remove_product,
+    set_deal,
     totals,
 )
 
 __all__ = [
+    "MAX_DISCOUNT_PCT",
+    "MIGRATIONS",
     "SCHEMA",
     "Line",
     "Order",
@@ -30,6 +37,9 @@ __all__ = [
     "get_draft",
     "get_or_create_draft",
     "list_confirmed",
+    "list_for_lead",
+    "order_totals",
     "remove_product",
+    "set_deal",
     "totals",
 ]

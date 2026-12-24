@@ -35,6 +35,8 @@ async function api(action, data) {
 function show(text, error = false) {
   notice.textContent = text;
   notice.classList.toggle("error", error);
+  if ($("#addDialog").open) $("#addForm [role=alert]").textContent = error ? text : "";
+  if (error || !$("#drawer").hidden) toast(text);
 }
 
 function buttonTask(button, task) {
@@ -56,14 +58,18 @@ function hydrate(settings) {
     config.elements.namedItem(name).value = value;
   }
   form("endpoint").textContent = `POST /v23.0/${settings.phoneNumberId}/messages`;
+  $("#bizNumber").textContent = `${fmtPhone(settings.displayNumber)} · Phone ID ${settings.phoneNumberId}`;
 }
 
 function report(event) {
   show(event.delivery.detail, !event.delivery.ok);
 }
 
+let revision = 0;
 async function refresh(full = true) {
+  const request = ++revision;
   const state = await api("state");
+  if (request !== revision) return;
   const key = state.sent.map(({ id }) => id).join(",");
   if (outbound.dataset.key !== key) {
     const selected = outbound.value;
@@ -74,8 +80,9 @@ async function refresh(full = true) {
     if (state.sent.some(({ id }) => id === selected)) outbound.value = selected;
     outbound.dataset.key = key;
   }
-  form("chats").replaceChildren(...(state.conversations.length
-    ? state.conversations.map(renderThread) : ["No conversations yet. Send a prospect enquiry to start one."]));
+  $("#logCount").textContent = state.events.length;
+  await update(state, request);
+  if (request !== revision) return;
   if (!full) return state;
   const cards = [];
   for (const event of state.events) {
@@ -98,75 +105,6 @@ async function refresh(full = true) {
   return state;
 }
 
-function renderThread({ contact, windowOpen, messages }) {
-  const thread = document.createElement("div");
-  thread.className = "thread";
-  const title = document.createElement("h3");
-  title.textContent = `+${contact} - 24-hour window ${windowOpen ? "open" : "closed (templates only)"}`;
-  const bubbles = document.createElement("div");
-  bubbles.className = "bubbles";
-  for (const message of messages) {
-    const bubble = document.createElement("div");
-    bubble.className = `bubble ${message.direction}`;
-    const meta = document.createElement("small");
-    meta.textContent = `${new Date(message.time).toLocaleString()} - ${message.status}`;
-    const body = document.createElement("p");
-    body.textContent = message.products?.length
-      ? message.summary
-        .replace(/^[ \t]*\d+\.[ \t].+?[ \t]+-[ \t]*₹[\d,]+[ \t]+\[DEC-[A-Z0-9-]+\][ \t]*$/gm, "")
-        .replace(/\n{2,}/g, "\n")
-        .trim()
-      : message.summary;
-    bubble.append(body);
-    for (const product of message.products ?? []) {
-      bubble.append(renderProductCard(product, contact));
-    }
-    bubble.append(meta);
-    bubbles.append(bubble);
-  }
-  thread.append(title, bubbles);
-  return thread;
-}
-
-function renderProductCard(product, contact) {
-  const card = document.createElement("article");
-  card.className = "product-card";
-  if (sampleProductIds.has(product.productId)) {
-    const image = document.createElement("img");
-    image.src = `/whatsapp/sample-images/${product.productId}.png`;
-    image.alt = `Catalogue product: ${product.name}`;
-    card.append(image);
-  } else {
-    const placeholder = document.createElement("div");
-    placeholder.className = "product-image-placeholder";
-    placeholder.textContent = "Catalogue product";
-    card.append(placeholder);
-  }
-
-  const details = document.createElement("div");
-  details.className = "product-details";
-  const name = document.createElement("strong");
-  name.textContent = product.name;
-  const price = document.createElement("span");
-  price.textContent = product.price;
-  const reference = document.createElement("small");
-  reference.textContent = product.productId;
-  const select = document.createElement("button");
-  select.type = "button";
-  select.textContent = `Ask about item ${product.number}`;
-  select.addEventListener("click", () => {
-    inbound.elements.namedItem("from").value = contact;
-    messageType.value = "text";
-    updateInboundMode();
-    messageContent.value = String(product.number);
-    messageContent.focus();
-    show(`Ready to ask about ${product.name}. Send the enquiry to continue.`);
-  });
-  details.append(name, price, reference, select);
-  card.append(details);
-  return card;
-}
-
 function onSubmit(id, action, numeric, handler) {
   const target = form(id);
   const submit = target.querySelector('button[type="submit"]');
@@ -183,87 +121,10 @@ function onSubmit(id, action, numeric, handler) {
 onSubmit("config", "config", ["delayMs", "failure", "autoStatus"], async (settings) => {
   for (const name of ["accessToken", "appSecret", "verifyToken"]) config.elements.namedItem(name).value = "";
   hydrate(settings);
+  closeDrawer();
   await refresh();
   show("Settings saved for this session.");
 });
-onSubmit("status", "status", [], async (event) => {
-  await refresh();
-  report(event);
-});
-inbound.addEventListener("submit", (event) => {
-  event.preventDefault();
-  void buttonTask(inbound.querySelector('button[type="submit"]'), async () => {
-    const data = Object.fromEntries(new FormData(inbound));
-    delete data.imageFile;
-    data.ageHours = Number(data.ageHours);
-    if (data.type === "image") {
-      const file = imageFile.files[0];
-      if (!file) throw new Error("Choose a photo or select a synthetic sample.");
-      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-        throw new Error("Photo must be JPEG, PNG or WebP.");
-      }
-      if (file.size > maxImageBytes) throw new Error("Photo must be 5 MB or smaller.");
-      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-      data.sha256 = btoa(String.fromCharCode(...new Uint8Array(digest)));
-      data.mimeType = file.type;
-      data.caption = data.content;
-      data.content = file.name;
-    }
-    const result = await api("inbound", data);
-    await refresh();
-    report(result);
-  })();
-});
-function updateInboundMode() {
-  const isImage = messageType.value === "image";
-  form("contentLabel").firstChild.textContent = isImage ? "Photo caption (optional) " : "Message text ";
-  messageContent.required = !isImage;
-  messageContent.placeholder = isImage ? "For example: I like this vase" : "Type a message";
-  form("imageFileLabel").hidden = !isImage;
-  form("imageHelp").hidden = !isImage;
-  form("sampleImages").hidden = !isImage;
-  imagePreview.hidden = !isImage || !imageFile.files[0];
-}
-messageType.addEventListener("change", updateInboundMode);
-updateInboundMode();
-imageFile.addEventListener("change", () => {
-  imagePreview.replaceChildren();
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  if (!imageFile.files[0]) {
-    previewUrl = undefined;
-    imagePreview.hidden = true;
-    return;
-  }
-  const image = document.createElement("img");
-  image.alt = "Selected product photo preview";
-  previewUrl = URL.createObjectURL(imageFile.files[0]);
-  image.src = previewUrl;
-  imagePreview.append(image);
-  imagePreview.hidden = messageType.value !== "image";
-});
-for (const [productId, name] of sampleImages) {
-  const card = document.createElement("figure");
-  const image = document.createElement("img");
-  image.src = `/whatsapp/sample-images/${productId}.png`;
-  image.alt = `Synthetic sample: ${name}`;
-  const caption = document.createElement("figcaption");
-  caption.textContent = name;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Use sample";
-  button.addEventListener("click", buttonTask(button, async () => {
-    const response = await fetch(image.src);
-    if (!response.ok) throw new Error("Could not load the synthetic sample image.");
-    const file = new File([await response.blob()], `${productId}.png`, { type: "image/png" });
-    const transfer = new DataTransfer();
-    transfer.items.add(file);
-    imageFile.files = transfer.files;
-    imageFile.dispatchEvent(new Event("change", { bubbles: true }));
-    show(`${name} selected. Send the photo to test catalogue matching.`);
-  }));
-  card.append(image, caption, button);
-  form("sampleImages").append(card);
-}
 form("verify").addEventListener("click", buttonTask(form("verify"), async () => {
   await api("verify", {});
   show("Webhook verification succeeded.");
@@ -272,11 +133,259 @@ form("refresh").addEventListener("click", buttonTask(form("refresh"), async () =
   await refresh();
   show("History refreshed.");
 }));
-refresh().then(({ config: settings }) => {
-  hydrate(settings);
-  show(settings.webhook
-    ? `Ready. Events go to ${settings.webhook}`
-    : "Ready. No webhook configured: events are saved in history and can be replayed.");
-  // Replies from the connected backend arrive asynchronously, so keep the chat current.
-  setInterval(() => refresh(false).catch(() => undefined), 2000);
-}).catch((error) => show(error.message, true));
+
+let customers = [];
+let cur;
+let selected;
+let team = [];
+let me = { name: "Staff", presence: "off" };
+let backend;
+let viewKey;
+let receipt;
+const staff = (op, data = {}) => api("staff", { op, user: me.id, receipt, ...data });
+
+function clearDrafts() {
+  for (const box of document.querySelectorAll(".wa-composer textarea")) {
+    box.value = "";
+    box.dispatchEvent(new Event("input"));
+  }
+  $("#options form").reset();
+}
+
+function selectCustomer(c) {
+  if (selected === c.phone) return;
+  selected = c.phone;
+  clearDrafts();
+  switchView();
+}
+
+function switchView() {
+  receipt = undefined;
+  viewKey = undefined;
+  $(".stage").inert = true;
+  refresh().catch(fail);
+}
+
+function fail(error) {
+  show(error.message, true);
+}
+
+function mapMessage(m, authors) {
+  const by = authors[m.id];
+  return {
+    id: m.id, text: m.summary, at: new Date(m.time), ad: m.adId, by,
+    who: m.direction === "inbound" ? "customer" : by === "AI Agent" ? "agent" : by ? "staff" : "business",
+    status: m.status === "read by business" ? "read" : m.status,
+  };
+}
+
+async function update(state, request) {
+  const { webhook } = state.config;
+  const connected = webhook && new URL(webhook).pathname === "/webhooks/whatsapp";
+  const contacts = new Map(state.prospects.map((p) => [p.phone, { ...p, messages: [] }]));
+  for (const thread of state.conversations) {
+    const p = contacts.get(thread.contact) ?? { phone: thread.contact, name: fmtPhone(thread.contact) };
+    p.messages = thread.messages.map((m) => mapMessage(m, {}));
+    contacts.set(thread.contact, p);
+  }
+  const list = [...contacts.values()].map((p, i) => ({ ...p, av: i % 6 + 1 }));
+  const current = list.find((p) => p.phone === selected) ?? list[0];
+  const inbound = current.messages.findLast((m) => m.who === "customer")?.id;
+  let users = [];
+  let person;
+  let thread, presence, problem;
+  if (connected) {
+    try {
+      users = backend === webhook && team.length ? team : (await staff("users")).filter(
+        (u) => u.role === "sales" || u.role === "manager");
+      person = users.find((u) => u.id === me.id) ?? users.find((u) => u.role === "sales") ?? users[0];
+      if (!person) throw new Error("No sales team configured.");
+      ({ thread, presence } = await staff("view", { user: person.id, receipt: inbound }));
+    } catch (error) {
+      problem = error.message;
+    }
+  }
+  if (request !== revision) return;
+  const key = JSON.stringify([current, thread, presence, person?.id, webhook, problem, state.config.displayNumber,
+    Math.ceil(Math.max(0, windowLeftMs(current)) / 3600000)]);
+  customers = list;
+  if (viewKey === key) return;
+  viewKey = key;
+  backend = webhook;
+  team = users;
+  me = person ?? { name: "Staff" };
+  me.presence = presence?.reason === "meeting" ? "meeting" : presence?.available ? "online" : "off";
+  cur = current;
+  selected = cur.phone;
+  receipt = inbound;
+  cur.owner = "waiting";
+  cur.reason = problem || (!connected ? "Configure the sales backend webhook in Settings."
+    : !receipt ? "Send a customer message to start." : "Processing or not visible to this user. Check as manager.");
+  cur.trace = [];
+  if (thread?.accessible) {
+    const a = thread.answering;
+    cur.owner = { agent: "agent", holding: "requested", staff: "staff", covering: "resumed" }[a.answering];
+    cur.staff = a.staff;
+    cur.reason = `Agent covering: ${a.reason?.replaceAll("_", " ") ?? "staff unavailable"}.`;
+    cur.trace = thread.trace.reverse().map((e) => ({
+      at: new Date(e.at), kind: e.action.endsWith("cover") ? "agent" : "handoff",
+      text: `${e.actor}: ${e.action.replace("conversation.", "")} · ${e.detail}`,
+    }));
+    cur.messages = state.conversations.find((t) => t.contact === selected).messages.map((m) => mapMessage(m, thread.authors));
+    for (const entry of cur.trace) cur.messages.push({ ...entry, who: "system" });
+    cur.messages.sort((a, b) => a.at - b.at);
+  }
+  renderPicker();
+  renderRail();
+  $("#presence").disabled = !presence;
+  $("#salesChips").replaceChildren(...team.map((u) => {
+    const chip = node("button", "chip");
+    chip.setAttribute("role", "tab");
+    chip.setAttribute("aria-selected", String(u.id === me.id));
+    if (u === me) chip.append(node("span", `dot ${me.presence}`));
+    chip.append(u.name + (u.role === "manager" ? " (manager)" : ""));
+    chip.onclick = () => {
+      if (me === u) return;
+      me = u;
+      const box = $("textarea", phones.sales);
+      box.value = "";
+      box.dispatchEvent(new Event("input"));
+      switchView();
+    };
+    return chip;
+  }));
+  if (!team.length) $("#salesChips").textContent = "Not connected";
+  renderSales(thread);
+  for (const side of Object.keys(phones)) renderChat(side);
+  $(".stage").inert = false;
+}
+
+function renderSales(thread) {
+  const root = phones.sales;
+  const head = $(".wa-head", root);
+  const title = node("span", "title");
+  title.append(node("b", "", cur.name), node("small", "", `${fmtPhone(cur.phone)} · ${
+    windowOpen(cur) ? `${Math.ceil(windowLeftMs(cur) / 3600000)}h left` : "Window closed"}`));
+  head.replaceChildren(node("span", `avatar sm av-${cur.av}`, cur.name[0]), title);
+  // Real WhatsApp has no in-chat Assign / Take over / Hand back banner; handoff is automatic.
+  const banner = $(".banner", root);
+  banner.hidden = true;
+  banner.replaceChildren();
+  const manager = me.role === "manager";
+  const allowed = thread?.accessible && (
+    manager || thread.assigned_to === me.name || thread.answering?.staff === me.name
+  );
+  const locked = !allowed || !windowOpen(cur);
+  $(".field-wrap", root).hidden = $(".send", root).hidden = locked;
+  const lock = $(".composer-lock", root);
+  lock.hidden = !locked;
+  lock.textContent = !team.length ? "Connect the local sales backend to reply."
+    : !receipt ? "Waiting for a customer message." : !windowOpen(cur)
+    ? "24-hour window closed. Only approved templates are allowed."
+    : !allowed ? (cur.staff ? `Handled by ${cur.staff}.` : "AI agent is handling this chat.") : "";
+}
+
+async function change(op, data) {
+  try {
+    await staff(op, data);
+  } catch (error) {
+    fail(error);
+    viewKey = undefined;
+    await refresh().catch(fail);
+    return false;
+  }
+  show("Updated by the sales backend.");
+  await refresh().catch(fail);
+  return true;
+}
+
+function salesSend({ text }) {
+  return change("messages", { text });
+}
+
+function messageOptions() {
+  $("#options").showModal();
+}
+
+async function customerSend({ text }) {
+  const contact = cur;
+  const options = $("#options form");
+  const { adId, ageHours, image } = Object.fromEntries(new FormData(options));
+  try {
+    const event = await api("inbound", {
+      name: contact.name, from: contact.phone, type: image ? "image" : "text",
+      content: image || text, ageHours: Number(ageHours),
+      adId: adId || (!contact.messages.length && contact.adId) || "",
+    });
+    if (selected === contact.phone) options.reset();
+    report(event);
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+  await refresh().catch(fail);
+  return true;
+}
+
+async function emitStatus(m, status) {
+  try {
+    report(await api("status", { id: m.id, status }));
+    await refresh();
+  } catch (error) { fail(error); }
+}
+
+onSubmit("status", "status", [], async (event) => { await refresh(); report(event); });
+onSubmit("addForm", "prospect", [], async (entry) => {
+  $("#addDialog").close();
+  selectCustomer(entry);
+  show(`${entry.name} saved locally.`);
+});
+$("#options form").onsubmit = (e) => {
+  e.preventDefault();
+  $("#options").close();
+  if (e.target.elements.image.value.trim()) void customerSend({ text: "" });
+  else show("Message options applied to the next customer message.");
+};
+$("#addCancel").onclick = () => $("#addDialog").close();
+$("#cancelOptions").onclick = () => { $("#options form").reset(); $("#options").close(); };
+$("#options").oncancel = () => $("#options form").reset();
+$("#customerPicker").onclick = openPicker;
+$("#drawerClose").onclick = $("#scrim").onclick = closeDrawer;
+$("#labels").onchange = () => renderChat("customer");
+$("#presence").onchange = (e) => change("meeting", { minutes: e.target.value === "meeting" ? 30 : 0 });
+$("#settingsBtn").onclick = (e) => openMenu(e.currentTarget, [
+  menuButton({ icon: "gear", label: "Business configuration", onClick: openDrawer }),
+  menuButton({ icon: "inbox", label: "Webhook history", onClick: () => {
+    $("#inspector").open = true;
+    $("#inspector").scrollIntoView();
+    refresh().catch(fail);
+  } }),
+], { align: "right" });
+for (const [id, label] of Object.entries({ agent: "Agent answering", requested: "Handover requested",
+  mine: "Salesperson handling", resumed: "Agent resumed", other: "Someone else's chat", closed: "24-hour window closed" })) {
+  const link = node("a", "seg-btn", label);
+  link.href = `demo.html#${id}`;
+  link.target = "_blank";
+  link.rel = "noopener";
+  $("#scenarioBtns").append(link);
+}
+hydrateIcons();
+buildPhone("customer");
+buildPhone("sales");
+$(".wa-head", phones.customer).innerHTML = `<span class="avatar sm av-biz">GS</span>
+  <span class="title"><b>Griha Sajja Decor</b><small>Business account</small></span>
+  <button class="icon-btn" aria-label="Next message options">${svg("more")}</button>`;
+$(".wa-head button", phones.customer).onclick = messageOptions;
+$(".stage").inert = true;
+async function poll() {
+  try {
+    const first = !cur;
+    const state = await refresh(first);
+    if (first && state) {
+      hydrate(state.config);
+      show(state.config.webhook ? "Live local test · sample scenarios open separately." : "No webhook configured. Events are saved for replay.");
+    }
+  } catch (error) { fail(error); }
+  setTimeout(poll, 2000);
+}
+poll();

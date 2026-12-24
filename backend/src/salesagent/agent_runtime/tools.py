@@ -17,6 +17,8 @@ MAX_QUANTITY = 20
 class AddResult:
     added: bool
     available: int = 0
+    # More than the agent may sell on one line: a person handles bulk orders.
+    bulk: bool = False
 
 
 class ToolBox:
@@ -45,6 +47,9 @@ class ToolBox:
     def cart(self) -> orders.Order | None:
         return orders.get_draft(self._conn, self._lead_id)
 
+    def confirmed_orders(self) -> list[orders.Order]:
+        return orders.list_for_lead(self._conn, self._lead_id)
+
     def search_catalogue(self, text: str) -> list[Product]:
         found = self._catalogue.best_matches(text)
         self._record("search_catalogue", {}, True, ",".join(p.id for p in found))
@@ -68,6 +73,9 @@ class ToolBox:
             "variant": variant.id,
             "quantity": quantity,
         }
+        if in_cart + quantity > MAX_QUANTITY:
+            self._record("add_to_cart", args, False, f"bulk={in_cart + quantity}")
+            return AddResult(False, available, bulk=True)
         if not 1 <= quantity <= available:
             self._record("add_to_cart", args, False, f"available={available}")
             return AddResult(False, available)

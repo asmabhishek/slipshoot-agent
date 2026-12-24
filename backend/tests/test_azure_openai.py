@@ -16,7 +16,7 @@ from conftest import ADMIN, LOCAL, make_settings
 from salesagent import lead_core
 from salesagent.agent_runtime import AgentRuntime
 from salesagent.config import Settings
-from salesagent.knowledge import Catalogue
+from salesagent.knowledge import Catalogue, ProfileStore
 from salesagent.llm_gateway import (
     AzureFoundryGateway,
     AzureOpenAiClient,
@@ -53,7 +53,7 @@ def completion(**fields: Any) -> httpx.Response:
 
 
 def gateway(handler: Handler) -> AzureFoundryGateway:
-    return AzureFoundryGateway(make_client(handler), "gpt-5.4-mini")
+    return AzureFoundryGateway(make_client(handler), "gpt-6-luna")
 
 
 def test_text_request_follows_the_v1_chat_completions_contract() -> None:
@@ -69,7 +69,7 @@ def test_text_request_follows_the_v1_chat_completions_contract() -> None:
     assert str(request.url) == "https://res.openai.azure.com/openai/v1/chat/completions"
     assert request.headers["api-key"] == "test-key"
     body = json.loads(request.content)
-    assert body["model"] == "gpt-5.4-mini"
+    assert body["model"] == "gpt-6-luna"
     assert body["max_completion_tokens"] == 2000
     assert "temperature" not in body and "reasoning_effort" not in body
     assert body["response_format"]["type"] == "json_schema"
@@ -83,6 +83,7 @@ def test_text_request_follows_the_v1_chat_completions_contract() -> None:
         "customer_message": "mujhe 2 vase chahiye",
         "expecting": None,
         "previous_language": None,
+        "recent_conversation": [],
     }
     assert (result.intent, result.language, result.quantity) == ("add_item", "hinglish", 2)
 
@@ -100,6 +101,20 @@ def test_reasoning_effort_is_sent_only_when_configured() -> None:
     assert bodies[0]["reasoning_effort"] == "low"
 
 
+def test_the_model_is_told_what_this_business_sells() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return completion()
+
+    AzureFoundryGateway(make_client(handler), "d", offering="sarees").understand(
+        UnderstandRequest("hello there")
+    )
+    system = bodies[0]["messages"][0]["content"]
+    assert "a shop selling sarees" in system and "{offering}" not in system
+
+
 def test_plain_yes_no_and_numbered_choices_never_reach_the_model() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("the model must not be called")
@@ -107,6 +122,7 @@ def test_plain_yes_no_and_numbered_choices_never_reach_the_model() -> None:
     gw = gateway(handler)
     assert gw.understand(UnderstandRequest("yes please")).intent == "confirm"
     assert gw.understand(UnderstandRequest("haan kar do")).intent == "confirm"
+    assert gw.understand(UnderstandRequest("Yes please confirm my order")).intent == "confirm"
     assert gw.understand(UnderstandRequest("no")).intent == "decline"
     assert gw.understand(UnderstandRequest("2")).bare_number == 2
     choice = gw.understand(UnderstandRequest("I want 3 and 4", has_numbered_options=True))
@@ -139,6 +155,19 @@ def test_model_output_is_validated() -> None:
     assert empty.intent == "other"  # claimed details but gave none
 
 
+def test_delivery_slots_are_independent_and_details_must_come_from_this_message() -> None:
+    mixed = gateway(lambda _: completion(
+        intent="add_item", topic="delivery", destination="Surat", deadline="tomorrow", quantity=2
+    )).understand(UnderstandRequest("I need 2 lamps in Surat tomorrow"))
+    assert (mixed.intent, mixed.quantity, mixed.topic) == ("add_item", 2, "delivery")
+    assert (mixed.destination, mixed.deadline) == ("Surat", "tomorrow")
+    invented = gateway(lambda _: completion(
+        intent="provide_details", name="Asha", address="14 Lake Road, Mysuru", pincode="570001"
+    )).understand(UnderstandRequest("I was sending you my full name", expecting="address"))
+    assert invented.intent == "other"
+    assert not (invented.name or invented.address or invented.pincode)
+
+
 def test_failures_are_classified_for_retry() -> None:
     def status(code: int) -> AzureFoundryGateway:
         return gateway(
@@ -169,8 +198,12 @@ def test_failures_are_classified_for_retry() -> None:
 def test_agent_runs_a_turn_on_the_azure_gateway(tmp_path: Path) -> None:
     db = Database(f"sqlite:///{tmp_path / 'a.db'}")
     db.migrate(SCHEMAS)
-    catalogue = Catalogue.load(Settings(_env_file=None).catalogue_path)  # type: ignore[call-arg]
-    agent = AgentRuntime(gateway(lambda _: completion(intent="add_item", language="en")), catalogue)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    catalogue = Catalogue.load(settings.catalogue_path)
+    profile = ProfileStore(settings.business_profile_path).current()
+    agent = AgentRuntime(
+        gateway(lambda _: completion(intent="add_item", language="en")), catalogue, lambda: profile
+    )
     with db.transaction() as conn:
         lead, _ = lead_core.upsert_whatsapp_lead(conn, "919800000001", None, None)
     request_text = "I need a 4x6 rug"
@@ -319,3 +352,52 @@ def test_the_azure_provider_builds_text_and_voice_gateways() -> None:
     gateways.close()
     fake = build_gateways(Settings(_env_file=None))  # type: ignore[call-arg]
     assert isinstance(fake.text, FakeLlmGateway) and fake.voice is None
+
+
+def test_entra_auth_needs_no_key_but_still_needs_a_deployment() -> None:
+    settings = azure_settings(azure_openai_auth="entra", azure_openai_api_key=None)
+    assert settings.azure_openai_api_key is None
+    with pytest.raises(ValidationError, match="CHAT_DEPLOYMENT"):
+        azure_settings(
+            azure_openai_auth="entra", azure_openai_api_key=None, azure_openai_chat_deployment=""
+        )
+
+
+def test_cli_auth_uses_only_the_cli_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = pytest.importorskip("azure.identity")
+    credentials: list[object] = []
+
+    def provider(credential: object, scope: str) -> Callable[[], str]:
+        credentials.append(credential)
+        return lambda: "cli-token"
+
+    monkeypatch.setattr(identity, "get_bearer_token_provider", provider)
+    settings = azure_settings(azure_openai_auth="azure_cli", azure_openai_api_key=None)
+    build_gateways(settings).close()
+    assert len(credentials) == 1 and isinstance(credentials[0], identity.AzureCliCredential)
+
+
+def test_entra_requests_carry_a_bearer_token_and_no_key() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return completion()
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = AzureOpenAiClient(ENDPOINT, None, http, "2025-04-01-preview", lambda: "tok-123")
+    AzureFoundryGateway(client, "gpt-5.4-mini").understand(UnderstandRequest("hello"))
+
+    assert seen[0].headers["authorization"] == "Bearer tok-123"
+    assert "api-key" not in seen[0].headers
+
+
+def test_a_failed_azure_sign_in_is_retryable_and_leaks_nothing() -> None:
+    def broken_token() -> str:
+        raise RuntimeError("secret detail from the identity library")
+
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: completion()))
+    client = AzureOpenAiClient(ENDPOINT, None, http, "2025-04-01-preview", broken_token)
+    with pytest.raises(LlmUnavailable) as caught:
+        AzureFoundryGateway(client, "gpt-5.4-mini").understand(UnderstandRequest("hello"))
+    assert "secret detail" not in str(caught.value)

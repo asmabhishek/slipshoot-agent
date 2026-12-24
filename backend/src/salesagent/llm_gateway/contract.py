@@ -31,6 +31,7 @@ Intent = Literal[
 ]
 Topic = Literal["delivery", "returns", "payment"]
 Field = Literal["name", "address"]
+Speaker = Literal["customer", "agent", "salesperson"]
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,9 @@ class UnderstandRequest:
     expecting: Field | None = None
     previous_language: Language | None = None
     has_numbered_options: bool = False
+    # The turns just before this message, oldest first, so a reply such as "yes, 25 of those" or
+    # "the one Riya suggested" can be read in context. Only the new message is classified.
+    history: tuple[tuple[Speaker, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,9 @@ class Understanding:
     pincode: str | None = None
     bare_number: int | None = None
     option_numbers: tuple[int, ...] = ()
+    destination: str | None = None
+    deadline: str | None = None
+    surname: str | None = None
 
 
 class LlmGateway(Protocol):

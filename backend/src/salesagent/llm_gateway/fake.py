@@ -53,7 +53,7 @@ _CONFIRM = {
     "yes", "y", "yeah", "yep", "yup", "ok", "okay", "confirm", "confirmed", "sure", "haan", "han",
     "ha", "haanji", "ji", "theek", "thik", "हाँ", "हां", "जी", "ठीक", "कन्फर्म", "kar", "karo",
     "kardo", "do", "dedo", "place", "order", "it", "please", "pls", "hai", "bilkul", "done", "go",
-    "ahead", "सही", "कर", "दो", "है", "बिल्कुल",
+    "ahead", "सही", "कर", "दो", "है", "बिल्कुल", "my", "the", "this", "now", "mera",
 }  # fmt: skip
 _CONFIRM_STRONG = {
     "yes", "y", "yeah", "yep", "yup", "ok", "okay", "confirm", "confirmed", "sure", "haan", "han",
@@ -198,7 +198,7 @@ class FakeLlmGateway:
         if _has(lowered, _CHANGE) and any(word in words for word in _FIELD_WORDS):
             field = next(_FIELD_WORDS[word] for word in words if word in _FIELD_WORDS)
             return result("change_details", field=field)
-        if _has(lowered, _CART):
+        if _has(lowered, _CART) and not is_plain_confirmation(text):
             return result("view_cart")
         if _CATALOGUE_REQUEST.fullmatch(lowered):
             return result("browse")
@@ -213,11 +213,33 @@ class FakeLlmGateway:
         ):
             return result("decline")
 
+        deadline = re.search(
+            r"\b(?:\d+|one|two|three)\s+(?:working )?days?\b|\b(?:tomorrow|today|urgent|express)\b"
+            r"|\bby\s+([A-Z][a-z]+)\b", text
+        )
+        if _has(lowered, _POLICY["delivery"]) or deadline:
+            destination = re.search(r"\b(?:for|to|in) ([A-Z][a-z]{2,})\b", text)
+            items = text[:deadline.start()] if deadline else text
+            count = self._quantity(items, _WORD.findall(items.lower()), language)
+            buying = bool(count or _has(items.lower(), _ADD)) and not re.search(
+                r"\b(?:need|want)\s+(?:it|this|delivery|shipping)\b", items, re.I
+            )
+            return result(
+                "add_item" if buying else "policy", topic="delivery",
+                quantity=count if buying else None,
+                destination=destination[1] if destination else None,
+                deadline=(deadline[1] or deadline[0]) if deadline else None,
+            )
         quantity = self._quantity(text, words, language)
         is_question = "?" in text or (bool(words) and words[0] in _QUESTION_START)
         wants_to_add = _has(lowered, _ADD) or quantity is not None
 
         if request.expecting and not is_question:
+            if (
+                request.expecting == "address" and text.isalpha() and text.istitle()
+                and lowered not in _GREETING and lowered not in _THANKS
+            ):
+                return result("other", surname=text)
             details = self._details(request.expecting, text, pincode, wants_to_add)
             if details is not None:
                 return result("provide_details", **details)
@@ -252,6 +274,7 @@ class FakeLlmGateway:
     @staticmethod
     def _quantity(text: str, words: list[str], language: Language | None) -> int | None:
         stripped = _PINCODE.sub(" ", _SIZE.sub(" ", text.lower()))
+        stripped = re.sub(r"\b\d+\s*(?:days?|hours?|minutes?)\b", " ", stripped)
         match = re.search(r"(?<![\w.])(\d{1,2})(?![\w.])", stripped)
         if match and 1 <= int(match.group(1)) <= 99:
             return int(match.group(1))

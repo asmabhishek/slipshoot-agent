@@ -1,6 +1,5 @@
-import type { FollowupEntry, Followups } from "../lib/api";
-
-const time = (iso: string) => new Date(iso).toLocaleString();
+import type { FollowupEntry, Followups } from "../../lib/api";
+import { explain, time } from "../../lib/format";
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   pending: { label: "Scheduled", tone: "" },
@@ -9,31 +8,6 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   skipped: { label: "Not sent", tone: "warn" },
   cancelled: { label: "Replaced", tone: "quiet" },
 };
-
-const REASONS: Record<string, string> = {
-  customer_active: "the customer wrote again",
-  customer_replied: "the customer replied first",
-  no_open_cart: "the cart is no longer open",
-  no_conversation: "the conversation no longer exists",
-  stale: "it was found long after it was due (for example after an outage)",
-  outside_contact_hours: "outside contact hours",
-  frequency_cap: "the daily reminder limit was reached",
-  suppressed: "the customer opted out",
-  followups_disabled: "follow-ups are switched off in configuration",
-  rules_not_approved: "no named approver for the contact rules",
-  outbound_disabled: "sending is switched off in configuration",
-  session_window_closed: "the 24-hour window is closed and no template applies",
-  template_not_approved: "the template is not approved",
-  unknown_kind: "unknown kind of scheduled work",
-};
-
-/** A short, human reason for what happened to an entry; unknown codes are shown as they are. */
-export function explain(result: string | null): string | null {
-  if (!result) return null;
-  if (result.startsWith("message:")) return "reminder sent";
-  if (result.startsWith("kill_switch:")) return `kill switch is on (${result.slice("kill_switch:".length)})`;
-  return REASONS[result] ?? result;
-}
 
 function Row({ entry, customer }: { entry: FollowupEntry; customer: string }) {
   const status = STATUS[entry.status] ?? { label: entry.status, tone: "" };

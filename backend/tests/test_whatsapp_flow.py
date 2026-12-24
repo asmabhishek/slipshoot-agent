@@ -21,6 +21,32 @@ def test_message_gets_one_reply_from_the_agent(harness: Harness) -> None:
     assert harness.adapter.sent[0].to == PHONE
 
 
+def test_mixed_checkout_and_delivery_deadline(harness: Harness) -> None:
+    assert "DEC-" not in harness.say("Hi, I am looking for your products.")
+    options = harness.say(
+        "I need cushion cover, 2 quantity, how many shipping days for Guhati, "
+        "I need the same by Diwali."
+    )
+    assert all(term in options for term in ("50 x 50", "Guhati", "Diwali", "4-6 working days"))
+    added = harness.say("2")
+    assert "₹1,998" in added and "free" in added and "Diwali" in added
+    shipping = harness.say("Guhati shipping days and charges")
+    assert "free" in shipping and "name" not in shipping
+    harness.say("Asha")
+    harness.say("Rao")
+    assert "Asha Rao" in harness.say("I was sending you my full name")
+    urgent = harness.say("I will provide you, but will delivery be possible in 2 days")
+    assert "2 days" in urgent and "can't guarantee" in urgent and "person" in urgent
+    pin = harness.say("201002")
+    assert "Guhati" in pin and "full address" in pin and "confirm" not in pin
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        lead = conn.execute("SELECT name, address, pincode FROM lead").fetchone()
+        assert tuple(lead) == ("Asha Rao", None, None)
+    assert "team" in harness.say("YES")
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        assert conn.execute("SELECT status FROM sales_order").fetchone()[0] == "draft"
+
+
 def test_duplicate_delivery_creates_one_reply(harness: Harness) -> None:
     payload = harness.message("Hi", msg_id="wamid.same")
     assert harness.signed_post(payload).json() == {"accepted": 1, "duplicates": 0}

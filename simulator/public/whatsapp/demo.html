@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WhatsApp Business Simulator - design preview</title>
+  <link rel="stylesheet" href="chat.css">
+  <script src="chat.js" defer></script>
+  <script src="demo.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" title="All channels">
+      <i data-ic="wa" class="ic-lg"></i>
+      <span><b>WhatsApp Business</b><small>Channel simulator</small></span>
+    </a>
+    <div class="biz">
+      <span class="avatar av-biz">GS</span>
+      <span class="biz-text"><b>Griha Sajja Decor <i data-ic="verified" class="verified"></i></b><small id="bizNumber">+1 555 010 0100 &middot; Phone ID 100000000000002</small></span>
+    </div>
+    <span class="pill local">LOCAL ONLY &middot; no real messages</span>
+    <button class="settings-btn" id="settingsBtn" aria-haspopup="menu" aria-expanded="false">
+      <i data-ic="gear"></i><span>Settings</span><i data-ic="chev"></i>
+    </button>
+  </header>
+
+  <div class="preview-note" id="previewNote">
+    <span><b>Design preview.</b> Static mock-up with sample data; nothing here calls the simulator or the backend.
+    Type <em>"Can someone call me?"</em> as the customer to watch a handover happen.</span>
+    <button class="link-btn" id="noteClose" aria-label="Dismiss">Dismiss</button>
+  </div>
+
+  <nav class="scenarios" aria-label="Jump to a state">
+    <div class="scenario-row">
+      <span class="pane-label">Jump to a state</span>
+      <div class="seg" id="scenarioBtns"></div>
+      <button class="link-btn" id="resetDemo">Reset demo</button>
+    </div>
+    <p class="scenario-note" id="scenarioNote" role="status"></p>
+  </nav>
+
+  <main class="stage">
+    <section class="pane" aria-labelledby="customerLabel">
+      <div class="pane-bar">
+        <span class="pane-label" id="customerLabel">Customer</span>
+        <button class="picker" id="customerPicker" aria-haspopup="listbox" aria-expanded="false"></button>
+      </div>
+      <div class="phone" id="customerPhone"></div>
+    </section>
+
+    <aside class="rail" aria-label="Handoff">
+      <h2>Who is answering?</h2>
+      <div class="owner-card" id="ownerCard"></div>
+      <ol class="steps" id="steps"></ol>
+      <label class="field">
+        <span id="presenceLabel">Availability</span>
+        <select id="presence">
+          <option value="online">Online</option>
+          <option value="meeting">In a meeting</option>
+          <option value="off">Away (off hours)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="labels"> Label who replied (customer window)</label>
+      <h3>Handoff trace</h3>
+      <ul class="trace" id="trace"></ul>
+    </aside>
+
+    <section class="pane" aria-labelledby="salesLabel">
+      <div class="pane-bar">
+        <span class="pane-label" id="salesLabel">Salesperson</span>
+        <div class="chips" id="salesChips" role="tablist" aria-label="Salesperson"></div>
+      </div>
+      <div class="phone" id="salesPhone"></div>
+    </section>
+  </main>
+
+  <details class="inspector" id="inspector">
+    <summary>Developer inspector &middot; Webhook history <span class="count" id="logCount">0</span></summary>
+    <p class="hint">Every message and status becomes a signed webhook. Replay any event to resend it, or deliver it after newer ones.</p>
+    <ul id="log" class="log"></ul>
+  </details>
+
+  <aside class="drawer" id="drawer" hidden aria-label="Business configuration">
+    <div class="drawer-head">
+      <h2>Business configuration</h2>
+      <button class="icon-btn dark" id="drawerClose" aria-label="Close"><i data-ic="close"></i></button>
+    </div>
+    <form class="drawer-body" id="configForm">
+      <fieldset>
+        <legend>Business identity</legend>
+        <label>Business account ID <input value="100000000000001" inputmode="numeric"></label>
+        <label>Phone number ID <input value="100000000000002" inputmode="numeric"></label>
+        <label>Business display number <input value="+1 555 010 0100" type="tel"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Webhook and credentials</legend>
+        <label>Local webhook URL <input value="http://127.0.0.1:8000/webhooks/whatsapp" type="url"></label>
+        <label>Test app secret <input type="password" placeholder="Keep current"></label>
+        <label>Test access token <input type="password" placeholder="Keep current"></label>
+        <label>Test verify token <input type="password" placeholder="Keep current"></label>
+        <label>Approved templates (name/language) <input value="hello_world/en_US cart_reminder/en"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Behaviour and faults</legend>
+        <label>Webhook delay (ms) <input type="number" value="0" min="0" max="10000"></label>
+        <label>Send API fault
+          <select><option>None</option><option>429 Rate limit</option><option>503 Unavailable</option></select>
+        </label>
+        <label>Automatic delivery updates
+          <select><option>Off (emit statuses manually)</option><option selected>On (sent, delivered, read)</option></select>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Sales team <small>from the backend's staff list</small></legend>
+        <ul class="team-list" id="teamList"></ul>
+      </fieldset>
+      <div class="drawer-actions">
+        <button type="submit" class="btn primary">Save settings</button>
+        <button type="button" class="btn" id="verifyBtn">Verify saved callback</button>
+      </div>
+    </form>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <dialog id="addDialog" aria-labelledby="addTitle">
+    <form id="addForm" method="dialog">
+      <h2 id="addTitle">Add a prospect</h2>
+      <p class="hint">Saved in the simulator and added to the customer list.</p>
+      <label>Prospect name <input name="name" required placeholder="e.g. Anita Rao" autocomplete="off"></label>
+      <label>WhatsApp phone number <input name="phone" type="tel" required placeholder="919812345678" inputmode="numeric" autocomplete="off"></label>
+      <label>Meta ad ID <small>optional &middot; marks the first message as a click-to-WhatsApp ad</small>
+        <input name="adId" inputmode="numeric" placeholder="120210000000555" autocomplete="off"></label>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="addCancel">Cancel</button>
+        <button type="submit" class="btn primary">Save prospect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

@@ -1,0 +1,81 @@
+# AGENTS.md — AI Sales Agent (`slipshoot-agent`)
+
+Read this file first before scanning the repository. It maps every feature to its exact source and test files so coding agents do not need to rescan the codebase.
+
+---
+
+## 1. Repository Layout
+
+| Path | Role |
+|---|---|
+| `backend/` | Python 3.14 FastAPI backend, SQLite persistence, background worker, LLM gateway, deterministic agent runtime. |
+| `simulator/` | Node.js / TypeScript loopback WhatsApp Business two-pane simulator (port `4174`). |
+| `portal/` | Next.js local sales & operations portal (port `3000`). |
+| `specs/` | Authoritative requirements (`AI_Sales_Agent_Requirements.md`), `Foundation_Stories.md`, `Open_Questions.md`, `Core_Engine_Architecture.md`. |
+| `docs/` | **Read-only** original brief/proposal reference documents. Never edit `docs/`. |
+| `scripts/` | Windows PowerShell scripts (`setup.ps1`, `run.ps1`, `simulator.ps1`, `portal.ps1`, `check-azure.ps1`). |
+| `.github/agents/` | Custom GitHub Copilot agents (`sales-agent-engineer.agent.md`, `requirements-steward.agent.md`). |
+
+---
+
+## 2. Feature-to-File Index
+
+Use this table to jump directly to the owning files without broad searches.
+
+| Feature | Owning Source Files | Tests |
+|---|---|---|
+| **App composition & DI** | `backend/src/salesagent/main.py`, `backend/src/salesagent/config.py`, `backend/src/salesagent/container.py` | `backend/tests/conftest.py` |
+| **LLM contract & Azure (`gpt-6-luna`)** | `backend/src/salesagent/llm_gateway/contract.py`, `azure.py`, `fake.py`, `factory.py`, `check.py` | `backend/tests/test_azure_openai.py` |
+| **Agent state machine & tools** | `backend/src/salesagent/agent_runtime/runtime.py`, `state.py`, `tools.py`, `replies.py` | `backend/tests/test_agent.py` |
+| **Address, PIN & abuse validation** | `backend/src/salesagent/lead_core/validation.py`, `leads.py`, `backend/src/salesagent/lead_core/__init__.py` | `backend/tests/test_agent.py` |
+| **Automatic handover routing (`Salesperson -> Manager -> Agent`)** | `backend/src/salesagent/conversation_flow/ownership.py`, `flow.py` | `backend/tests/test_handover.py` |
+| **Staff presence, hours & handover tasks** | `backend/src/salesagent/handover_tasks/presence.py`, `tasks.py` | `backend/tests/test_handover.py`, `backend/tests/test_workday.py` |
+| **Draft carts, deals & confirmed orders** | `backend/src/salesagent/orders/orders.py`, `backend/src/salesagent/orders/__init__.py` | `backend/tests/test_agent.py`, `backend/tests/test_handover.py` |
+| **WhatsApp webhook, queue & worker** | `backend/src/salesagent/api/webhooks.py`, `ingestion/`, `outbox_queue/`, `worker/` | `backend/tests/test_whatsapp_flow.py` |
+| **Contact policy, 24h window & follow-ups** | `backend/src/salesagent/contact_policy/`, `conversation_flow/followups.py`, `scheduler/` | `backend/tests/test_dispatch_policy.py`, `backend/tests/test_followups.py` |
+| **Local staff API & simulator chat lookup** | `backend/src/salesagent/api/local.py`, `local_users.py` | `backend/tests/test_workday.py`, `backend/tests/test_handover.py` |
+| **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
+| **WhatsApp two-pane simulator** | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
+
+---
+
+## 3. Architecture Rules & Invariants
+
+1. **No hacky patches — clean, modular code.** Put shared rules in their owning domain module (for example, address/PIN/abuse validation lives in `lead_core/validation.py`, not duplicated across runtime and persistence).
+2. **Respect `import-linter` module layers** (defined in `backend/pyproject.toml`):
+   - `api | worker` -> `conversation_flow` -> `dispatcher` -> `adapters` -> `agent_runtime | handover_tasks | contact_policy` -> `lead_core | knowledge | llm_gateway | orders` -> `ingestion | scheduler` -> `outbox_queue` -> `audit | observability` -> `persistence` -> `config`.
+   - Only `dispatcher` (and `main.py`) may import `adapters`.
+   - `ingestion` never calls providers, `dispatcher`, `llm_gateway`, `agent_runtime`, or `conversation_flow`.
+3. **LLM is understanding-only (FR-AGT-4).** The model (`gpt-6-luna` via `azure.py`) extracts structured intent/slots only. It never composes customer replies, calculates prices/shipping, or confirms orders. Plain `YES`/`NO`, numbered choices, and order confirmation are deterministic in Python.
+4. **Automatic handover routing (FR-AGT-4c).** Never rely on manual in-WhatsApp assignment buttons:
+   - Tier 1: Available salesperson (`sales_staff`, keeping existing assignee if available, else least-loaded).
+   - Tier 2: Available manager (`managers`) when no salesperson is available (or when an assigned salesperson becomes unavailable).
+   - Tier 3: AI agent stays active / covers when neither salesperson nor manager is available.
+5. **Authentic WhatsApp simulator UI.** Keep `#salesPhone` faithful to real WhatsApp (no in-chat `Assign`, `Take over`, or `Hand back` banners). Availability controls and handoff traces live in the middle simulator inspector rail.
+6. **Abuse & address safety (FR-AGT-4b, FR-AGT-6).** Profane or insulting messages are never saved as names/addresses; they receive a calm boundary reply and escalate automatically. Addresses must pass `lead_core.plausible_address` (postal marker + valid Indian PIN + no profanity/placeholder text + no city/PIN prefix mismatch).
+7. **Database migrations.** Never edit a baseline `SCHEMA` after release; add a numbered `Migration` to that module's `MIGRATIONS` tuple.
+8. **Keep `AGENTS.md` and `specs/` in sync.** Whenever you add a new module or feature, update the Feature-to-File Index above in the same change. Never modify files under `docs/`.
+
+---
+
+## 4. Verification Commands (Windows PowerShell)
+
+```powershell
+# Backend tests, strict typing, lint, and module layering
+Set-Location backend
+.\.venv\Scripts\python.exe -m pytest --tb=short
+.\.venv\Scripts\python.exe -m mypy
+.\.venv\Scripts\ruff.exe check src tests
+.\.venv\Scripts\lint-imports.exe
+
+# Simulator build and tests
+Set-Location ..\simulator
+npm run build
+npm test
+```
+
+## 5. Local Services
+
+- Backend (API + built-in worker + follow-ups): `scripts\run.ps1` (`http://127.0.0.1:8000`)
+- WhatsApp Simulator: `scripts\simulator.ps1` (`http://127.0.0.1:4174/whatsapp/`)
+- Sales Portal (optional): `scripts\portal.ps1` (`http://127.0.0.1:3000`)

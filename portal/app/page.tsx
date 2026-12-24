@@ -1,249 +1,218 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import {
-  api,
-  loadSnapshot,
-  type ConversationDetail,
-  type Snapshot,
-  type Switch,
-} from "../lib/api";
-import { FollowupsPanel } from "./followups";
+import { api, type Activity, type LeadStatus, type Need, type Workday, type WorkLead } from "../lib/api";
+import { ago, count, explain, money } from "../lib/format";
+import { useUser } from "../lib/user";
+import { PersonalOverview } from "./personal-overview";
+import { TeamOverview } from "./team-overview";
 
-const money = (n: number) => `₹${n.toLocaleString("en-IN")}`;
-const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "");
-const SCOPES = ["global", "channel:whatsapp"];
+const NEEDS: Record<Need["kind"], { label: string; next: string; tone: string }> = {
+  handover: { label: "Wants a person", next: "Get in touch, then mark it done.", tone: "bad" },
+  undelivered: { label: "Reply did not reach them", next: "Reach them another way, then add a note.", tone: "bad" },
+  unanswered: { label: "Waiting for an answer", next: "The agent has not answered. Read the chat and step in.", tone: "bad" },
+  no_answer: { label: "No answer yet", next: "Follow up, or change the status if they have moved on.", tone: "warn" },
+  quiet: { label: "Interested, gone quiet", next: "Nudge them while they are still interested.", tone: "warn" },
+};
 
-export default function Home() {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [detail, setDetail] = useState<ConversationDetail | null>(null);
+const STEPS = ["New", "Contacted", "Interested", "Ordered"];
+const REACHED: Partial<Record<LeadStatus, number>> = { new: 1, contacted: 2, interested: 3, waiting: 3, confirmed: 4 };
+
+/** How far the customer has come, as four short segments. Nothing for leads that left the path. */
+function Journey({ status }: { status: LeadStatus }) {
+  const reached = REACHED[status];
+  if (!reached) return null;
+  return (
+    <span className="journey" role="img" aria-label={`Step ${reached} of 4: ${STEPS[reached - 1]}`}>
+      {STEPS.map((step, i) => <i key={step} className={i < reached ? (reached === 4 ? "won" : "on") : undefined} />)}
+    </span>
+  );
+}
+
+function Who({ lead }: { lead: WorkLead }) {
+  return (
+    <div className="who">
+      <Link href={`/leads?lead=${lead.id}`}>{lead.name ?? lead.phone}</Link>
+      {lead.is_new && <span className="pill new">New</span>}
+      <Journey status={lead.status} />
+    </div>
+  );
+}
+
+function Quote({ lead }: { lead: WorkLead }) {
+  if (!lead.last_message) return null;
+  return <p className="quote">{lead.last_direction === "in" ? "Customer" : "Agent"}: {lead.last_message}</p>;
+}
+
+/** One line on what the agent did for this customer, in the order it matters to a salesperson. */
+function story(a: Activity): string {
+  const parts: string[] = [];
+  if (a.orders > 0) parts.push(`${count(a.orders, "order")} placed (${money(a.order_value)})`);
+  if (a.asked_for_person) parts.push("needs a person");
+  if (a.customer_messages > 0) parts.push(`${count(a.customer_messages, "message")} from the customer`);
+  if (a.agent_replies > 0) parts.push(`agent replied ${a.agent_replies === 1 ? "once" : `${a.agent_replies} times`}`);
+  if (a.reminders > 0) parts.push(`${count(a.reminders, "reminder")} sent`);
+  const text = parts.join(", ") || "status changed by the agent";
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export default function MyDay() {
+  const { user, users } = useUser();
+  const sales = user.role === "sales";
+  const [day, setDay] = useState<Workday | null>(null);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
-  const [showReplaced, setShowReplaced] = useState(false);
+  const [offline, setOffline] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setSnapshot(await loadSnapshot(showReplaced));
-      if (selected !== null) setDetail(await api<ConversationDetail>(`conversations/${selected}`));
-      setMessage((current) => (current?.error && current.text.startsWith("Cannot reach") ? null : current));
+      setDay(await api<Workday>("workday"));
+      setOffline(null);
     } catch (error) {
-      setMessage({ text: `Cannot reach the backend: ${(error as Error).message}`, error: true });
+      setOffline((error as Error).message);
     }
-  }, [selected, showReplaced]);
+  }, []);
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 3000);
+    const timer = setInterval(() => void refresh(), 5000);
     return () => clearInterval(timer);
   }, [refresh]);
 
-  // Runs an admin action, reports the outcome, and reloads so the screen matches the backend.
-  async function act(label: string, run: () => Promise<unknown>) {
+  const waiting = day?.approaching_total ?? 0;
+  useEffect(() => {
+    const plain = document.title.replace(/^\(\d+\) /, "");
+    document.title = waiting > 0 ? `(${waiting}) ${plain}` : plain;
+    return () => { document.title = plain; };
+  }, [waiting]);
+
+  async function act(done: string, run: () => Promise<unknown>) {
     try {
       await run();
-      setMessage({ text: `${label}: done`, error: false });
+      setMessage({ text: done, error: false });
     } catch (error) {
-      setMessage({ text: `${label} failed: ${(error as Error).message}`, error: true });
+      setMessage({ text: (error as Error).message, error: true });
     }
     await refresh();
   }
 
-  if (!snapshot) {
-    return <main><p>{message?.text ?? "Loading..."}</p></main>;
+  if (!day) {
+    return (
+      <main className="dashboard">
+        {!sales && <TeamOverview day={null} />}
+        <p role="status" className={offline ? "notice error" : "muted"}>
+          {offline ? `Cannot load your day: ${offline}` : "Loading your day..."}
+        </p>
+      </main>
+    );
   }
-  const { armed, switches } = snapshot.switches;
-  const dead = snapshot.dead;
-  const customers = new Map(snapshot.conversations.map((c) => [`conversation:${c.id}`, c.name ?? c.phone]));
+  const { totals } = day;
+  const give = (lead: WorkLead, name: string) => act(`${lead.name ?? lead.phone} now belongs to ${name}.`, () =>
+    api(`leads/${lead.id}/assignee`, { method: "PUT", body: { assigned_to: name } }));
 
   return (
-    <main>
-      <p className="eyebrow">LOCAL DEVELOPMENT / NO SIGN-IN YET</p>
-      <h1>Sales agent portal</h1>
-      <p className="muted">Phone numbers are masked. Refreshes every 3 seconds.</p>
+    <main className={`dashboard${sales ? " sales-day" : ""}`}>
+      {sales ? <PersonalOverview day={day} name={user.name} /> : <TeamOverview day={day} />}
+
+      {offline && <p className="notice error" role="status">Not updating: {offline}. Showing the last loaded view.</p>}
       {message && <p className={`notice${message.error ? " error" : ""}`} role="status">{message.text}</p>}
 
-      <div className="grid">
-        <section className="wide" aria-labelledby="switches">
-          <h2 id="switches">Kill switches</h2>
-          <p className="muted">
-            Configuration allows outbound: <b>{armed.outbound_enabled ? "yes" : "no"}</b>
-            {" · "}channels: {Object.entries(armed.channels).map(([c, on]) => `${c} ${on ? "on" : "off"}`).join(", ") || "none"}.
-            A switch can only stop sending, never enable what configuration forbids. Inbound messages are still captured.
-          </p>
-          {SCOPES.map((scope) => (
-            <SwitchRow
-              key={scope}
-              scope={scope}
-              current={switches.find((s) => s.scope === scope)}
-              onChange={(engaged, reason) =>
-                act(engaged ? `Stop ${scope}` : `Resume ${scope}`, () =>
-                  api(`switches/${scope}`, { method: "POST", body: { engaged, reason } }))}
-            />
-          ))}
+      <div className="grid day">
+        <section id="todo" aria-labelledby="todo-heading">
+          <h2 id="todo-heading">Do this next <span className="tally">{day.todo_total}</span></h2>
+          <p className="muted">{sales ? "Your customers" : "Assigned customers"} who need a person, most urgent first.</p>
+          {day.todo.length === 0 && (
+            <p className="empty">
+              {day.open_leads > 0 ? "All clear. The agent is handling the rest."
+                : sales ? "You have no open customers. A manager assigns them to you."
+                : "No open customer has a salesperson yet. Give one to someone from Customers approaching."}
+            </p>
+          )}
+          <ol className="cards">
+            {day.todo.map((lead) => lead.need && (
+              <li key={lead.id} className={`card ${NEEDS[lead.need.kind].tone}`}>
+                <Who lead={lead} />
+                <p className="why">
+                  <b>{NEEDS[lead.need.kind].label}</b> · {ago(lead.need.since)}{!sales && <> · {lead.assigned_to}</>}
+                </p>
+                {lead.need.detail && <p className="muted">{explain(lead.need.detail)}</p>}
+                <Quote lead={lead} />
+                <div className="row between">
+                  <span className="muted">{NEEDS[lead.need.kind].next}</span>
+                  <span className="row">
+                    <Link className="button secondary" href={`/leads?lead=${lead.id}`}>Open chat</Link>
+                    {lead.need.task_id !== null && (
+                      <button onClick={() => act("Marked as done.", () =>
+                        api(`tasks/${lead.need?.task_id}/done`, { method: "POST" }))}>Mark done</button>
+                    )}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {day.todo_total > day.todo.length && <p className="muted">Showing the first {day.todo.length} of {day.todo_total}.</p>}
         </section>
 
-        <section aria-labelledby="conversations">
-          <h2 id="conversations">Conversations ({snapshot.conversations.length})</h2>
-          <table>
-            <thead><tr><th>Customer</th><th>Step</th><th>Last message</th></tr></thead>
-            <tbody>
-              {snapshot.conversations.map((c) => (
-                <tr key={c.id} className={c.id === selected ? "selected" : undefined}>
-                  <td>
-                    <button className="link" onClick={() => { setSelected(c.id); setDetail(null); }}>
-                      {c.name ?? c.phone}
-                    </button>
-                    <div className="muted">{c.phone} · {c.channel}</div>
-                  </td>
-                  <td>{c.step}</td>
-                  <td>{c.last_message}<div className="muted">{c.last_status} · {time(c.last_at)}</div></td>
-                </tr>
-              ))}
-              {snapshot.conversations.length === 0 && <tr><td colSpan={3} className="muted">No conversations yet.</td></tr>}
-            </tbody>
-          </table>
+        <section id="approaching" aria-labelledby="approaching-heading">
+          <h2 id="approaching-heading">Customers approaching <span className="tally hot">{waiting}</span></h2>
+          <p className="muted">They have written to us and no salesperson has them yet.{sales && " You can read the chat; a manager decides who gets them."}</p>
+          {day.approaching.length === 0 && <p className="empty">Nobody is waiting. New customers appear here by themselves.</p>}
+          <ol className="cards">
+            {day.approaching.map((lead) => (
+              <li key={lead.id} className={`card ${lead.need ? NEEDS[lead.need.kind].tone : "fresh"}`}>
+                <Who lead={lead} />
+                <p className="muted">{lead.status_label} · {lead.source} · {ago(lead.last_at)}</p>
+                {lead.need && <p className="why"><b>{NEEDS[lead.need.kind].label}</b></p>}
+                {lead.inquiry ? <p className="quote">Customer: {lead.inquiry}</p> : <Quote lead={lead} />}
+                <div className="row between">
+                  <Link href={`/leads?lead=${lead.id}`}>Read chat</Link>
+                  {sales ? <span className="muted">Waiting for a manager to assign</span> : (
+                    <select aria-label={`Give ${lead.name ?? lead.phone} to`} value="" onChange={(e) => give(lead, e.target.value)}>
+                      <option value="" disabled>Give to...</option>
+                      {users.filter((u) => u.role === "sales").map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
+                    </select>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+          {waiting > day.approaching.length && <p className="muted">Showing the first {day.approaching.length} of {waiting}.</p>}
         </section>
 
-        <section aria-labelledby="transcript">
-          <h2 id="transcript">Transcript</h2>
-          {detail ? (
+        <section id="away" className="wide" aria-labelledby="away-heading">
+          <div className="row between">
+            <h2 id="away-heading">While you were away</h2>
+            {totals.leads > 0 && (
+              <button className="secondary" onClick={() => act("Caught up. Only newer activity will show here.", () =>
+                api("workday/seen", { method: "POST", body: { up_to: day.generated_at } }))}>I&apos;m caught up</button>
+            )}
+          </div>
+          {day.activity.length === 0 ? (
+            <p className="empty">Nothing new {day.first_visit ? "in the last 7 days" : `since you caught up ${ago(day.since)}`}.</p>
+          ) : (
             <>
-              <p className="muted">{detail.name ?? detail.phone} · step: {detail.step}</p>
-              <div className="chat">
-                {detail.messages.map((m, i) => (
-                  <div key={i} className={`bubble ${m.direction}`}>
-                    {m.body}
-                    <small>{m.direction === "in" ? "customer" : m.purpose === "followup" ? "agent reminder" : "agent"} · {m.status}{m.error ? ` (${m.error})` : ""} · {time(m.created_at)}</small>
-                  </div>
+              <p className="muted">
+                {day.first_visit ? "The last 7 days" : `Since you caught up ${ago(day.since)}`}, across{" "}
+                {count(totals.leads, "customer")}: {count(totals.customer_messages, "message")} received,{" "}
+                {count(totals.agent_replies, "agent reply", "agent replies")} and {count(totals.reminders, "reminder")} sent.
+              </p>
+              <ul className="feed">
+                {day.activity.map((a) => (
+                  <li key={a.lead.id} className={a.orders > 0 ? "won" : a.asked_for_person ? "bad" : undefined}>
+                    <Who lead={a.lead} />
+                    <p>
+                      {story(a)}
+                      {a.status_to && a.status_from !== a.status_to && <span className="muted"> · {a.status_from} → {a.status_to}</span>}
+                    </p>
+                    <p className="muted">{ago(a.last_at)} · {a.lead.assigned_to ?? "no salesperson yet"}</p>
+                  </li>
                 ))}
-              </div>
-              <h3 style={{ marginTop: ".75rem" }}>Consent evidence</h3>
-              {detail.consent.length === 0 ? <p className="muted">None recorded.</p> : (
-                <ul className="muted" style={{ paddingLeft: "1.1rem", margin: 0 }}>
-                  {detail.consent.map((c, i) => (
-                    <li key={i}>{c.purpose}: <b>{c.status}</b> via {c.source} ({c.evidence}) · {time(c.at)}</li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : <p className="muted">Choose a conversation.</p>}
-        </section>
-
-        <section aria-labelledby="orders">
-          <h2 id="orders">Confirmed orders ({snapshot.orders.length})</h2>
-          <table>
-            <thead><tr><th>Order</th><th>Items</th><th>Total</th></tr></thead>
-            <tbody>
-              {snapshot.orders.map((o) => (
-                <tr key={o.number}>
-                  <td>{o.number}<div className="muted">{o.customer_name} · {o.phone}</div><div className="muted">{time(o.confirmed_at)}</div></td>
-                  <td>{o.lines.map((l) => <div key={l.variant_id + l.product_id}>{l.quantity} × {l.name} ({l.variant_label})</div>)}
-                    <div className="muted">{o.pincode && !o.address.includes(o.pincode) ? `${o.address}, ${o.pincode}` : o.address}</div></td>
-                  <td>{money(o.total)}<div className="muted">incl. delivery {money(o.shipping)}; pay on delivery</div></td>
-                </tr>
-              ))}
-              {snapshot.orders.length === 0 && <tr><td colSpan={3} className="muted">No confirmed orders yet.</td></tr>}
-            </tbody>
-          </table>
-        </section>
-
-        <section aria-labelledby="health">
-          <h2 id="health">Queue and failures</h2>
-          <p>
-            {Object.keys(snapshot.queue).length === 0 ? <span className="muted">Queue empty.</span> :
-              Object.entries(snapshot.queue).map(([status, n]) => (
-                <span key={status} className={`pill ${status === "dead" ? "bad" : status === "pending" || status === "running" ? "warn" : ""}`} style={{ marginRight: ".4rem" }}>
-                  {status}: {n}
-                </span>
-              ))}
-          </p>
-          <h3>Dead letters ({dead.length})</h3>
-          {dead.length > 0 && (
-            <>
-              <table>
-                <thead><tr><th>Job</th><th>Error</th><th /></tr></thead>
-                <tbody>
-                  {dead.map((j) => (
-                    <tr key={j.id}>
-                      <td>#{j.id} {j.kind}<div className="muted">{j.attempts} attempts · {time(j.created_at)}</div></td>
-                      <td>{j.last_error}</td>
-                      <td><button onClick={() => act(`Replay job ${j.id}`, () => api("jobs/dead/replay", { method: "POST", body: { id: j.id } }))}>Replay</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p><button onClick={() => act("Replay all dead jobs", () => api("jobs/dead/replay", { method: "POST", body: {} }))}>Replay all</button></p>
+              </ul>
             </>
           )}
-          <h3>Quarantined events ({snapshot.quarantine.length})</h3>
-          {snapshot.quarantine.length > 0 && (
-            <table>
-              <thead><tr><th>Event</th><th>Reason</th><th /></tr></thead>
-              <tbody>
-                {snapshot.quarantine.map((q) => (
-                  <tr key={q.id}>
-                    <td>#{q.id}<div className="muted">{q.size} bytes · {time(q.received_at)}</div></td>
-                    <td>{q.reason}</td>
-                    <td>{q.replayable
-                      ? <button onClick={() => act(`Replay event ${q.id}`, () => api(`quarantine/${q.id}/replay`, { method: "POST", body: {} }))}>Replay</button>
-                      : <span className="muted">not replayable</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <p className="muted">Events with a bad signature are never stored, so they cannot be replayed.</p>
-        </section>
-
-        <FollowupsPanel
-          followups={snapshot.followups}
-          customers={customers}
-          showReplaced={showReplaced}
-          onShowReplaced={setShowReplaced}
-        />
-
-        <section className="wide" aria-labelledby="audit">
-          <h2 id="audit">Audit trail (latest 20)</h2>
-          <table>
-            <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Subject</th><th>Detail</th></tr></thead>
-            <tbody>
-              {snapshot.audit.map((a, i) => (
-                <tr key={i}><td>{time(a.at)}</td><td>{a.actor}</td><td>{a.action}</td><td>{a.subject}</td><td>{a.detail}</td></tr>
-              ))}
-              {snapshot.audit.length === 0 && <tr><td colSpan={5} className="muted">Nothing recorded yet.</td></tr>}
-            </tbody>
-          </table>
+          {totals.leads > day.activity.length && <p className="muted">Showing the latest {day.activity.length} of {totals.leads}.</p>}
         </section>
       </div>
     </main>
-  );
-}
-
-function SwitchRow({ scope, current, onChange }: {
-  scope: string;
-  current: Switch | undefined;
-  onChange: (engaged: boolean, reason: string) => void;
-}) {
-  const [reason, setReason] = useState("");
-  const engaged = current?.engaged ?? false;
-  return (
-    <div className="row" style={{ marginBottom: ".5rem" }}>
-      <b style={{ minWidth: "11rem" }}>{scope}</b>
-      <span className={`pill ${engaged ? "bad" : ""}`}>{engaged ? "STOPPED" : "sending allowed"}</span>
-      {engaged ? (
-        <>
-          <span className="muted">since {time(current?.changed_at ?? null)}: {current?.reason}</span>
-          <button onClick={() => onChange(false, "")}>Resume</button>
-        </>
-      ) : (
-        <>
-          <input aria-label={`Reason to stop ${scope}`} placeholder="Reason (required)" value={reason}
-            maxLength={200} onChange={(e) => setReason(e.target.value)} />
-          <button className="danger" disabled={!reason.trim()} onClick={() => { onChange(true, reason); setReason(""); }}>
-            Stop sending
-          </button>
-        </>
-      )}
-    </div>
   );
 }

@@ -14,8 +14,14 @@ dist/
 .env.*
 !.env.example
 backend/data/
+simulator/data/
+# Earlier versions saved from the business profile page
+backend/catalogue/profile_history/
 *.db
 *.sqlite3
+
+# Azure Developer CLI local environments (subscription and resource ids, never committed)
+.azure/
 
 node_modules/
 .next/

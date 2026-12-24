@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWhatsApp } from "../dist/providers/whatsapp/provider.js";
 import { test } from "node:test";
 import { createSimulator } from "../dist/server.js";
 import { createProviders } from "../dist/providers/registry.js";
@@ -42,6 +46,24 @@ function eventValue(payload) {
   assert.equal(change.value.metadata.phone_number_id, "100000000000002");
   return change.value;
 }
+
+test("prospects survive a restart, reject duplicate numbers and do not persist chats", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "sim-prospects-"));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const launch = () => start(t, createSimulator([createWhatsApp({}, join(directory, "contacts.json"))]));
+  const url = await launch();
+  const post = (action, body) => fetch(`${url}/sim/whatsapp/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const saved = { phone: "12025550129", name: "Test customer", adId: "777" };
+  assert.equal((await post("prospect", saved)).status, 201);
+  assert.equal((await post("prospect", { ...saved, phone: `+${saved.phone}` })).status, 409);
+  assert.equal((await post("prospect", { ...saved, phone: "invalid" })).status, 400);
+  await post("inbound", { ...prospect, from: saved.phone });
+  const state = await (await fetch(`${await launch()}/sim/whatsapp/state`)).json();
+  assert.deepEqual(state.prospects.at(-1), saved);
+  assert.deepEqual(state.conversations, []);
+});
 
 test("verifies a local callback, signs inbound ad referrals, and replays the exact bytes", async (t) => {
   const messages = [];

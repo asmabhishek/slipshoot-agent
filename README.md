@@ -11,7 +11,7 @@ Local-first build of the AI Sales Agent core engine. Requirements and architectu
 |---|---|
 | `backend/` | Python modular monolith (FastAPI). Modules and their allowed dependencies are defined in `backend/pyproject.toml` (import-linter contracts). |
 | [`simulator/`](./simulator/README.md) | Local channel simulators with a browser UI. WhatsApp Cloud API first (FND-PLT-10); other channels plug in as providers. |
-| [`portal/`](./portal/README.md) | Minimal Next.js portal (local only, no sign-in yet): conversations, orders, queue and dead letters with replay, kill switches, audit trail. |
+| [`portal/`](./portal/README.md) | Next.js portal (local only, no sign-in yet): My Day for the sales team, leads, identity review, and operations and business profile for the admin. |
 | `scripts/` | Windows PowerShell helpers. |
 | `specs/`, `docs/` | Requirements, stories, architecture. |
 
@@ -24,8 +24,9 @@ scripts\setup.ps1      # creates backend\.venv, installs dependencies, creates/u
 scripts\check.ps1      # format, lint, types, import boundaries, tests
 scripts\run.ps1        # starts the API on http://127.0.0.1:8000 (GET /health)
 scripts\simulator.ps1  # starts the WhatsApp simulator on http://127.0.0.1:4174, wired to the API
-scripts\portal.ps1     # starts the portal on http://127.0.0.1:3000 (start the API first)
+scripts\portal.ps1     # starts the portal on http://127.0.0.1:3000 (start the API first; add -Port 3100 if 3000 is taken)
 scripts\migrate.ps1    # shows which database changes are applied (add "migrate" to apply pending ones)
+scripts\azure-status.ps1  # checks az and azd are installed and signed in, and shows the active subscription
 ```
 
 ## Try the sales agent locally
@@ -33,11 +34,15 @@ scripts\migrate.ps1    # shows which database changes are applied (add "migrate"
 1. Run `scripts\setup.ps1`, then start `scripts\run.ps1`, `scripts\simulator.ps1` and `scripts\portal.ps1` in three terminals.
 2. Open <http://127.0.0.1:4174>, choose **WhatsApp Business**, and click **Verify saved callback**. The webhook URL and test secrets are already filled in from `backend\.env`.
 3. Start with `Hi` or ask for the `catalogue` to see a numbered product list. Reply `3` for details about the third item, or `I want 3 and 4` to add both products. You can also ask for a product by name, for example `I want a vase`. The agent asks for any needed sizes, your name and delivery address. After the summary, reply `yes` to confirm the order (pay on delivery). The agent supports English, Hindi (Devanagari) and Hinglish.
-4. Watch it in the portal at <http://127.0.0.1:3000>: conversations and transcripts, confirmed orders, queue health, kill switches and the audit trail. The same data is available as JSON under `http://127.0.0.1:8000/local/` (local environment only; see [portal/README.md](./portal/README.md)).
+4. Open the portal at <http://127.0.0.1:3000> and pick a person under **Viewing as**. As a salesperson (Riya or Karan), **My Day** shows who needs you, which customers are approaching, and what the agent did while you were away. As the admin (Abhishek), **Operations** shows conversations, confirmed orders, queue health, kill switches and the audit trail. The same data is available as JSON under `http://127.0.0.1:8000/local/` (local environment only; see [portal/README.md](./portal/README.md)).
 
 How a message flows: simulator → signed webhook → `ingestion` (verify, store, enqueue) → `worker` → `conversation_flow` → `agent_runtime` (state machine and tools over the `knowledge` catalogue and `orders`) → `contact_policy` (24-hour window, kill switch) → `dispatcher` → WhatsApp adapter → simulator send API.
 
-- The sample catalogue is [backend/catalogue/decor_catalogue.json](./backend/catalogue/decor_catalogue.json): synthetic home-decor products, prices, variants, stock and delivery, returns and payment policies. Replace it with the approved catalogue (OQ-B09) using the same structure.
+- The sample catalogue is [backend/catalogue/decor_catalogue.json](./backend/catalogue/decor_catalogue.json): synthetic home-decor products, prices, variants, stock and delivery fees. Replace it with the approved catalogue (OQ-B09) using the same structure.
+- The **business profile** is [backend/catalogue/business_profile.json](./backend/catalogue/business_profile.json), edited on the portal's [Business profile page](http://127.0.0.1:3000/profile). It is one profile for every channel (WhatsApp, incoming calls and future providers): identity (name, assistant name, what it sells, examples, about), voice and tone, enabled and default languages, greeting, opening hours, hand over to a person (contact details, an order total above which a person takes over), delivery/returns/payment policy text and per-channel overrides. "Same for all channels" toggles control whether the greeting and tone differ per channel. Saving validates every field and lists all problems, refuses a save based on an older version, keeps earlier versions in `catalogue/profile_history/` (restorable from the page), records an audit entry and takes effect from the next message without a restart. Prices, stock, the YES order confirmation, the AI disclosure (a custom greeting must say "AI") and privacy rules are fixed in code and cannot be changed by the profile.
+- **Voice agent.** When `SALESAGENT_FOUNDRY_PROJECT_ENDPOINT` is set, every save also publishes a new version of a Microsoft Foundry voice agent (`SALESAGENT_VOICE_AGENT_NAME`, default `griha-sajja-voice`, model `gpt-realtime-2.1`) built from the profile and catalogue, with the fixed rules first. The page shows "Warming up the voice agent…" until Foundry reports the version active, then "ready" with its version, or the error with a retry button; calls keep using the previous version meanwhile. The app only updates an agent it created itself (metadata `managed_by: salesagent`). It signs in with `SALESAGENT_VOICE_AGENT_AUTH` (`entra`, or `azure_cli` locally) and needs the Azure AI User role on the project.
+- **My Day and roles.** Four stand-in users are fixed in [local_users.py](./backend/src/salesagent/api/local_users.py): an admin, a manager and two salespeople. The backend applies the role on every `/local` call (header `X-Local-User`), and actions are recorded under that user. A salesperson sees their own leads and open leads nobody has yet; only a manager or admin assigns leads (FR-LEAD-8), and they see everything. This is impersonation for local use, not security: anyone can switch user, and a call without the header has admin rights.
+- **Leads.** The portal's [Leads page](http://127.0.0.1:3000/leads) lists every lead with a status: New, Contacted, Interested, Waiting for customer, Confirmed (order placed), Rejected / lost, Not reachable or Opted out. The agent moves a lead forward as the chat goes: a reply makes it Contacted, a product question or cart makes it Interested, a sent reminder makes it Waiting, a placed order makes it Confirmed and STOP makes it Opted out. Staff can change any status with a note and assign a salesperson. Each change is kept in the lead's history and the audit trail. A customer can have multiple leads; repeat messages on the same channel continue its active conversation, while a message after a closed lead creates a new lead under that customer. Exact identity matches between distinct records appear in [identity review](http://127.0.0.1:3000/leads/review); they do not merge or share cross-channel context until staff confirms. Merges are auditable and reversible. Setting "Opted out" by hand does not record consent; only the customer's STOP does. Leads created before this change start as New.
 - The agent uses a rule-based stand-in for the model by default (`SALESAGENT_LLM_PROVIDER=fake`). The model only classifies messages; the agent runtime decides every action and writes replies from catalogue facts. See below to switch to Azure OpenAI.
 - The agent only replies to customer messages. It never contacts anyone first, takes payment, or confirms an order before the customer has seen the summary and said yes.
 
@@ -49,14 +54,16 @@ Settings live in `backend\.env` (created by `scripts\setup.ps1`; the key is left
 |---|---|
 | `SALESAGENT_LLM_PROVIDER` | `fake` (default, offline) or `azure_foundry`. |
 | `SALESAGENT_AZURE_OPENAI_ENDPOINT` | Resource URL, `https://<resource>.openai.azure.com/` (https and Azure hosts only). |
-| `SALESAGENT_AZURE_OPENAI_API_KEY` | Paste your key here. Never commit it; `.env` is git-ignored. |
-| `SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT` | Chat deployment name, `gpt-5.4-mini`. |
+| `SALESAGENT_AZURE_OPENAI_API_KEY` | Only required for `api_key`. Never commit it; `.env` is git-ignored. |
+| `SALESAGENT_AZURE_OPENAI_AUTH` | `api_key` (default), `entra` (default Azure credential chain, including managed identity), or `azure_cli` (only the `az login` identity for local development). For keyless access, grant the selected identity **Cognitive Services OpenAI User** on the resource. |
+| `SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT` | Chat deployment name, `gpt-6-luna`. This does not change the realtime voice deployment. |
 | `SALESAGENT_AZURE_OPENAI_TRANSCRIBE_DEPLOYMENT`, `..._SPEECH_DEPLOYMENT`, `..._SPEECH_VOICE` | Optional, for voice: a speech-to-text deployment, a text-to-speech deployment and its voice. |
 | `SALESAGENT_AZURE_OPENAI_REASONING_EFFORT` | Optional tuning for reasoning models; unset by default. |
 
-After pasting the key, set `SALESAGENT_LLM_PROVIDER=azure_foundry`, run `scripts\check-azure.ps1` to test the connection, then restart `scripts\run.ps1`.
+After configuring authentication, set `SALESAGENT_LLM_PROVIDER=azure_foundry`, run `scripts\check-azure.ps1` to test the connection, then restart `scripts\run.ps1`.
 
-- **Text:** uses the [v1 chat completions API](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle) with strict structured output. Only the customer's message text is sent to the model, never phone numbers, names or order data. Plain yes/no answers and bare numbers are handled by rules without calling the model, and the model can never confirm an order. If Azure is throttled or down, the message stays queued and is retried with backoff.
+- **Text:** uses the [v1 chat completions API](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle) with strict structured output. The model receives the message, recent chat text (which can contain personal details), expected field and language context. It can extract a purchase and a delivery request together. The runtime handles plain yes/no answers and numbered choices locally, calculates shipping and controls confirmation. If Azure is throttled or down, the message stays queued and is retried with backoff.
+- **Delivery and checkout:** product estimates are not courier promises. A deadline pauses checkout reminders. YES to a faster-delivery check requests a person; NO resumes standard checkout. Only a separate YES after a valid summary can place the order. Street and PIN checks are structural, not postal verification. See the [WhatsApp walkthrough](./simulator/README.md#delivery-and-handoff-test).
 - **Voice:** uses the [audio transcriptions and speech operations](https://learn.microsoft.com/azure/foundry/openai/reference) of the deployments above. `POST /local/voice/turn?phone=<number>` with raw audio (for example `Content-Type: audio/wav`, plus the `X-Local-Admin: 1` header every `/local` POST needs) transcribes it, runs the same agent as chat, rewords the reply for speaking (no product codes, `₹` or list numbers) and returns the transcript, the reply text and the reply as base64 audio. A telephony provider for real calls is a separate, later step.
 
 ## Abandoned-cart follow-ups, consent and templates

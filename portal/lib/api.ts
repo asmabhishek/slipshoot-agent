@@ -12,7 +12,8 @@ export type Conversation = {
 
 export type Message = {
   direction: "in" | "out";
-  purpose: "reply" | "followup";
+  purpose: "reply" | "followup" | "staff";
+  author: string | null;
   body: string;
   status: string;
   error: string | null;
@@ -28,9 +29,57 @@ export type ConsentEvent = {
   at: string;
 };
 
+/** Who answers the customer right now. The agent covers a salesperson who is away or silent. */
+export type Answering = {
+  owner: "agent" | "pending" | "staff";
+  staff: string | null;
+  since: string | null;
+  answering: "agent" | "holding" | "staff" | "covering";
+  reason: "meeting" | "off_hours" | "idle" | "handover_late" | null;
+  back: string | null;
+};
+
 export type ConversationDetail = Omit<Conversation, "messages" | "last_message" | "last_status" | "last_at"> & {
+  lead_id: number;
+  owner: Answering["owner"];
+  owner_staff: string | null;
+  owner_since: string | null;
+  answering: Answering;
   consent: ConsentEvent[];
   messages: Message[];
+  cart: Cart;
+};
+
+export type CartLine = {
+  product_id: string; variant_id: string; name: string; variant_label: string;
+  unit_price: number; quantity: number; amount: number;
+};
+
+/** The open cart; deal_by is set when a salesperson recorded agreed terms. */
+export type Cart = {
+  lines: CartLine[];
+  discount_pct: number;
+  deal_by: string | null;
+  deal_note: string | null;
+  subtotal: number;
+  discount: number;
+  shipping: number;
+  total: number;
+};
+
+export type CatalogueItem = { id: string; name: string; variants: { id: string; label: string; price: number }[] };
+
+/** A person's working hours and meeting; the agent covers their chats outside them. */
+export type Presence = {
+  staff: string;
+  days: string[];
+  start: string;
+  end: string;
+  timezone: string;
+  meeting_until: string | null;
+  available: boolean;
+  reason: "meeting" | "off_hours" | null;
+  until: string | null;
 };
 
 export type OrderLine = {
@@ -94,22 +143,43 @@ export type Snapshot = {
   followups: Followups;
 };
 
+/** Raised for a failed backend call; `errors` lists every validation problem when there are several. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly errors: string[];
+  constructor(message: string, status: number, errors: string[] = []) {
+    super(message);
+    this.status = status;
+    this.errors = errors;
+  }
+}
+
+let currentUser: string | null = null;
+
+/** The stand-in user every later call is made as. */
+export function setApiUser(id: string) {
+  currentUser = id;
+}
+
 /** Calls the backend through the portal's own origin. State changes carry the admin header. */
-export async function api<T>(path: string, init: { method?: "POST"; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: "POST" | "PUT"; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? "GET";
   const response = await fetch(`/api/backend/${path}`, {
     method,
     cache: "no-store",
     headers: {
       ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(currentUser === null ? {} : { "X-Local-User": currentUser }),
       ...(method === "GET" ? {} : { "X-Local-Admin": "1" }),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
-    const detail = typeof problem?.detail === "string" ? problem.detail : JSON.stringify(problem?.detail);
-    throw new Error(detail ?? `HTTP ${response.status}`);
+    const errors: string[] = Array.isArray(problem?.detail?.errors) ? problem.detail.errors : [];
+    const detail = typeof problem?.detail === "string" ? problem.detail
+      : errors.length > 0 ? `${errors.length} problem(s) to fix` : JSON.stringify(problem?.detail);
+    throw new ApiError(detail ?? `HTTP ${response.status}`, response.status, errors);
   }
   return (await response.json()) as T;
 }
@@ -127,3 +197,222 @@ export async function loadSnapshot(includeCancelledFollowups = false): Promise<S
   ]);
   return { conversations, orders, queue, dead, quarantine, switches, audit, followups };
 }
+
+export type Lang = "en" | "hi" | "hinglish";
+export type PerLanguage = Partial<Record<Lang, string>>;
+export type DayHours = { open: string; close: string } | null;
+export type ChannelOverride = { assistant_name: string; tone: string; greeting: PerLanguage };
+
+/** The business profile file, as stored. Shared by every channel. */
+export type BusinessProfile = {
+  business_id: string;
+  version: number;
+  updated_at: string;
+  updated_by: string;
+  identity: {
+    name: string;
+    currency: string;
+    assistant_name: string;
+    about: PerLanguage;
+    offering: PerLanguage;
+    examples: PerLanguage;
+  };
+  style: {
+    tone: string;
+    formality: "friendly" | "neutral" | "formal";
+    emoji: "none" | "light";
+    avoid_words: string[];
+    same_for_all_channels: boolean;
+  };
+  languages: { enabled: Lang[]; default: Lang };
+  greeting: { same_for_all_channels: boolean; text: PerLanguage };
+  channels: Record<string, ChannelOverride>;
+  hours: {
+    enabled: boolean;
+    timezone: string;
+    weekly: Record<string, DayHours>;
+    closed_message: PerLanguage;
+  };
+  handover: { contact_phone: string; contact_email: string; order_total_above: number; message: PerLanguage };
+  policies: Record<"delivery" | "returns" | "payment", PerLanguage>;
+};
+
+export type VoiceAgentStatus = {
+  state: "not_configured" | "idle" | "warming" | "ready" | "failed";
+  agent_name: string;
+  agent_version: string | null;
+  profile_version: number | null;
+  error: string | null;
+  updated_at: string | null;
+};
+
+export type ProfileView = {
+  profile: BusinessProfile;
+  warnings: string[];
+  voice_agent: VoiceAgentStatus;
+  channels: string[];
+};
+
+export type ProfileHistoryEntry = { version: number; updated_at: string; updated_by: string };
+
+export type LeadStatus =
+  | "new" | "contacted" | "interested" | "waiting" | "confirmed" | "rejected" | "not_reachable" | "opted_out";
+
+export type Lead = {
+  id: number;
+  customer_id: number;
+  name: string | null;
+  phone: string;
+  status: LeadStatus;
+  status_label: string;
+  status_changed_at: string | null;
+  assigned_to: string | null;
+  source: string;
+  source_detail: string | null;
+  channel: string | null;
+  conversation_id: number | null;
+  created_at: string;
+  last_at: string;
+  last_message: string;
+  last_direction: "in" | "out" | null;
+  orders: number;
+  order_value: number;
+  new_message: boolean;
+};
+
+export type LeadStatusChange = {
+  from_status: LeadStatus | null;
+  to_status: LeadStatus;
+  changed_by: string;
+  note: string | null;
+  changed_at: string;
+};
+
+export type CustomerLead = {
+  id: number;
+  name: string | null;
+  phone: string;
+  status: LeadStatus;
+  status_label: string;
+  channel: string;
+  created_at: string;
+};
+
+export type CustomerMerge = {
+  id: number;
+  source_customer_id: number;
+  target_customer_id: number;
+  merged_by: string;
+  merged_at: string;
+};
+
+export type OpenTask = { id: number; kind: string; reason: string; created_at: string };
+
+export type LeadDetail = Lead & {
+  tasks: OpenTask[];
+  history: LeadStatusChange[];
+  customer_leads: CustomerLead[];
+  customer_merges: CustomerMerge[];
+};
+
+export type Role = "admin" | "manager" | "sales";
+export type LocalUser = { id: string; name: string; role: Role };
+
+/** Why a person should act on a lead now. */
+export type Need = {
+  kind: "handover" | "undelivered" | "unanswered" | "no_answer" | "quiet";
+  detail: string | null;
+  since: string;
+  task_id: number | null;
+};
+
+export type WorkLead = {
+  id: number;
+  name: string | null;
+  phone: string;
+  status: LeadStatus;
+  status_label: string;
+  assigned_to: string | null;
+  source: string;
+  last_channel: string | null;
+  created_at: string;
+  last_at: string;
+  last_message: string;
+  inquiry: string;
+  last_direction: "in" | "out" | null;
+  owner: Answering["owner"];
+  owner_staff: string | null;
+  is_new: boolean;
+  need: Need | null;
+};
+
+/** What happened on one lead since the person last caught up. */
+export type Activity = {
+  lead: WorkLead;
+  customer_messages: number;
+  agent_replies: number;
+  staff_replies: number;
+  reminders: number;
+  status_from: string | null;
+  status_to: string | null;
+  orders: number;
+  order_value: number;
+  asked_for_person: boolean;
+  last_at: string;
+};
+
+export type Workday = {
+  generated_at: string;
+  since: string;
+  first_visit: boolean;
+  todo: WorkLead[];
+  todo_total: number;
+  approaching: WorkLead[];
+  approaching_total: number;
+  activity: Activity[];
+  totals: Record<
+    "leads" | "new_customers" | "customer_messages" | "agent_replies" | "staff_replies" | "reminders" | "orders" | "order_value", number
+  >;
+  open_leads: number;
+  personal?: {
+    orders_7d: number;
+    month_value: number;
+    pipeline: Record<PipelineStage, number>;
+    recent: WorkLead[];
+    customers_wrote: number;
+  };
+};
+
+export type PipelineStage = "new" | "contacted" | "interested" | "waiting" | "confirmed";
+export type DashboardPeriod = "today" | "7d" | "30d";
+export type DashboardMetric = "new_leads" | "contacted" | "orders" | "order_value" | "conversion" | "response";
+export type TeamReport = {
+  start: string;
+  end: string;
+  metrics: Record<DashboardMetric, number | null>;
+  previous: Record<DashboardMetric, number | null>;
+  trend: TeamReport["metrics"][];
+  journey: Record<PipelineStage | "other", number>;
+  sources: { label: string; count: number }[];
+  status_changes: { agent: number; staff: number };
+  team: { name: string; open_leads: number; handovers: number; orders: number; order_value: number }[];
+  health?: { queue: number; dead: number; outbound_enabled: boolean; engaged_scopes: string[] };
+};
+
+export type IdentityReview = {
+  id: number;
+  lead_id: number;
+  identity_type: string;
+  channel: string;
+  matched_identity: string;
+  created_at: string;
+  incoming: { customer_id: number; name: string | null; phone: string; channel: string };
+  candidate: { customer_id: number; name: string | null; phone: string | null; channel: string | null };
+};
+
+export type LeadList = {
+  items: Lead[];
+  counts: Record<LeadStatus, number>;
+  statuses: { id: LeadStatus; label: string }[];
+  options: { assignees: string[]; sources: string[]; channels: string[] };
+};

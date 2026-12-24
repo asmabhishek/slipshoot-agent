@@ -86,9 +86,7 @@ class Shipping:
 class Catalogue:
     def __init__(self, raw: dict[str, Any]) -> None:
         self.version: str = raw["version"]
-        self.business_name: str = raw["business"]["name"]
         self.shipping = Shipping(raw["shipping"]["free_above"], raw["shipping"]["fee"])
-        self.policies: dict[str, dict[str, str]] = raw["policies"]
         self.products: tuple[Product, ...] = tuple(
             Product(
                 id=p["id"],
