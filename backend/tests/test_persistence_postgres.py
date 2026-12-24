@@ -62,6 +62,7 @@ def test_translate_dml_handles_insert_or_ignore_and_returning_id() -> None:
 
 def test_translate_ddl_converts_all_real_module_schemas_cleanly() -> None:
     assert translate_ddl("PRAGMA foreign_keys = ON") == []
+    assert translate_ddl("DROP TABLE lead;") == ["DROP TABLE lead CASCADE;"]
 
     for module in MODULES:
         for step in module.steps():

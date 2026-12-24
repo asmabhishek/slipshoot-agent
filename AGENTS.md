@@ -33,7 +33,9 @@ Use this table to jump directly to the owning files without broad searches.
 | **Draft carts, deals & confirmed orders** | `backend/src/salesagent/orders/orders.py`, `backend/src/salesagent/orders/__init__.py` | `backend/tests/test_agent.py`, `backend/tests/test_handover.py` |
 | **WhatsApp webhook, queue & worker** | `backend/src/salesagent/api/webhooks.py`, `ingestion/`, `outbox_queue/`, `worker/` | `backend/tests/test_whatsapp_flow.py` |
 | **Contact policy, 24h window & follow-ups** | `backend/src/salesagent/contact_policy/`, `conversation_flow/followups.py`, `scheduler/` | `backend/tests/test_dispatch_policy.py`, `backend/tests/test_followups.py` |
-| **Local staff API & simulator chat lookup** | `backend/src/salesagent/api/local.py`, `local_users.py` | `backend/tests/test_workday.py`, `backend/tests/test_handover.py` |
+| **Local & Entra staff API, internal agent API** | `backend/src/salesagent/api/local.py`, `local_users.py`, `auth.py`, `internal_agent.py` | `backend/tests/test_workday.py`, `backend/tests/test_handover.py`, `backend/tests/test_auth.py`, `backend/tests/test_internal_agent.py` |
+| **Dual-backend persistence (SQLite & PostgreSQL)** | `backend/src/salesagent/persistence/database.py`, `migrations.py`, `dialect.py` | `backend/tests/test_migrations.py`, `backend/tests/test_persistence_postgres.py` |
+| **Azure `dev` infrastructure & containers** | `infra/dev/main.bicep`, `infra/dev/modules/postgres-admin.bicep`, `backend/Dockerfile`, `portal/Dockerfile` | `az bicep build --file infra/dev/main.bicep` |
 | **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
 | **WhatsApp two-pane simulator** | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
 
