@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feat/foundry
     paths:
       - "sales-agent/**"
       - ".github/workflows/hosted-agent-cd.yml"
