@@ -25,14 +25,17 @@ param githubOidcIdentityName string = 'id-github-oidc-sales-agent'
 @description('Entra ID tenant ID for staff JWT verification and PostgreSQL Entra auth.')
 param entraTenantId string = tenant().tenantId
 
-@description('Entra ID API audience (e.g. api://salesagent-portal-api or app client ID). Ignored when portalAuthClientId is set.')
+@description('Entra ID audience of the Foundry agent\'s managed-identity tokens for /internal/agent/*. Staff sign in with built-in accounts (PROD-07).')
 param entraAudience string = 'api://salesagent-portal-api'
 
-@description('Client ID of the portal/API Entra app registration (scripts/setup-entra-dev.ps1). Empty disables portal sign-in.')
-param portalAuthClientId string = ''
+@description('Key Vault secret holding the RSA private key (PEM) that decrypts staff sign-in envelopes (scripts/setup-staff-login-dev.ps1).')
+param loginPrivateKeySecretName string = 'staff-login-private-key'
 
-@description('Key Vault secret holding the Entra client secret Easy Auth uses for the portal sign-in.')
-param portalAuthClientSecretName string = 'portal-auth-client-secret'
+@description('Username of the first admin, created only while no staff account exists.')
+param bootstrapAdminUsername string = 'admin'
+
+@description('Key Vault secret holding the bootstrap admin\'s temporary password (changed at first sign-in).')
+param bootstrapAdminPasswordSecretName string = 'staff-bootstrap-admin-password'
 
 @description('Comma-separated Entra Managed Identity OIDs allowed to call /internal/agent/turn (JSON array).')
 param internalAgentAllowedPrincipalIds string = '["ae26da7a-0762-4bca-911b-b07523af0c25"]'
@@ -55,19 +58,14 @@ var caeName = 'cae-salesagent-${envName}'
 var apiIdentityName = 'id-salesagent-api-${envName}'
 var apiAppName = 'ca-salesagent-api'
 var portalAppName = 'ca-salesagent-portal'
-var storageName = 'stsalesagent${envName}${suffix}'
-var tokenStoreContainerName = 'easyauth-tokens'
-var portalAuthEnabled = !empty(portalAuthClientId)
-// The app registration issues v2 access tokens, whose audience is the client ID.
-var apiAudience = portalAuthEnabled ? portalAuthClientId : entraAudience
-var portalAuthSecretRef = 'microsoft-provider-authentication-secret'
+var loginPrivateKeySecretRef = 'login-private-key'
+var bootstrapAdminPasswordSecretRef = 'bootstrap-admin-password'
 
 // Built-in Azure RBAC role definition IDs
 var roleAcrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
 var roleAcrPush = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8311e382-0749-4cb8-b61a-304f252e45ec')
 var roleKeyVaultSecretsUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
 var roleFoundryUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '53ca6127-db72-4b80-b1b0-d745d6d5456d')
-var roleStorageBlobDataContributor = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
 
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: logAnalyticsWorkspaceName
@@ -150,45 +148,6 @@ resource apiKvSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' =
     principalId: apiIdentity.properties.principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: roleKeyVaultSecretsUser
-  }
-}
-
-// Easy Auth token store for the portal, reached with the shared user-assigned identity (no SAS).
-resource tokenStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = if (portalAuthEnabled) {
-  name: storageName
-  location: location
-  sku: {
-    name: 'Standard_LRS'
-  }
-  kind: 'StorageV2'
-  properties: {
-    allowBlobPublicAccess: false
-    allowSharedKeyAccess: false
-    minimumTlsVersion: 'TLS1_2'
-    supportsHttpsTrafficOnly: true
-  }
-}
-
-resource tokenStoreBlobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = if (portalAuthEnabled) {
-  parent: tokenStorage
-  name: 'default'
-}
-
-resource tokenStoreContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = if (portalAuthEnabled) {
-  parent: tokenStoreBlobService
-  name: tokenStoreContainerName
-  properties: {
-    publicAccess: 'None'
-  }
-}
-
-resource tokenStoreBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (portalAuthEnabled) {
-  name: guid(storageName, apiIdentity.id, roleStorageBlobDataContributor)
-  scope: tokenStorage
-  properties: {
-    principalId: apiIdentity.properties.principalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: roleStorageBlobDataContributor
   }
 }
 
@@ -288,6 +247,19 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
           identity: apiIdentity.id
         }
       ]
+      // Staff sign-in secrets come from Key Vault through the API identity (PROD-07).
+      secrets: [
+        {
+          name: loginPrivateKeySecretRef
+          keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${loginPrivateKeySecretName}'
+          identity: apiIdentity.id
+        }
+        {
+          name: bootstrapAdminPasswordSecretRef
+          keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${bootstrapAdminPasswordSecretName}'
+          identity: apiIdentity.id
+        }
+      ]
     }
     template: {
       containers: [
@@ -309,8 +281,11 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'SALESAGENT_AZURE_OPENAI_CHAT_DEPLOYMENT', value: 'gpt-5.4-mini' }
             { name: 'SALESAGENT_FOUNDRY_PROJECT_ENDPOINT', value: 'https://${foundryAccountName}.services.ai.azure.com/api/projects/${foundryProjectName}' }
             { name: 'SALESAGENT_ENTRA_TENANT_ID', value: entraTenantId }
-            { name: 'SALESAGENT_ENTRA_AUDIENCE', value: apiAudience }
+            { name: 'SALESAGENT_ENTRA_AUDIENCE', value: entraAudience }
             { name: 'SALESAGENT_INTERNAL_AGENT_ALLOWED_PRINCIPAL_IDS', value: internalAgentAllowedPrincipalIds }
+            { name: 'SALESAGENT_LOGIN_PRIVATE_KEY', secretRef: loginPrivateKeySecretRef }
+            { name: 'SALESAGENT_BOOTSTRAP_ADMIN_USERNAME', value: bootstrapAdminUsername }
+            { name: 'SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD', secretRef: bootstrapAdminPasswordSecretRef }
           ]
           probes: useCustomImages ? [
             {
@@ -374,13 +349,6 @@ resource portalApp 'Microsoft.App/containerApps@2024-03-01' = {
           identity: apiIdentity.id
         }
       ]
-      secrets: portalAuthEnabled ? [
-        {
-          name: portalAuthSecretRef
-          keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${portalAuthClientSecretName}'
-          identity: apiIdentity.id
-        }
-      ] : []
     }
     template: {
       containers: [
@@ -409,56 +377,6 @@ resource portalApp 'Microsoft.App/containerApps@2024-03-01' = {
   ]
 }
 
-// Microsoft Entra sign-in for the portal. The token store hands the signed-in user's API access
-// token to the portal proxy as X-MS-TOKEN-AAD-ACCESS-TOKEN, which it forwards as a Bearer token.
-resource portalAuth 'Microsoft.App/containerApps/authConfigs@2026-07-01' = if (portalAuthEnabled) {
-  parent: portalApp
-  name: 'current'
-  properties: {
-    platform: {
-      enabled: true
-    }
-    globalValidation: {
-      unauthenticatedClientAction: 'RedirectToLoginPage'
-      redirectToProvider: 'azureactivedirectory'
-    }
-    identityProviders: {
-      azureActiveDirectory: {
-        enabled: true
-        registration: {
-          clientId: portalAuthClientId
-          clientSecretSettingName: portalAuthSecretRef
-          openIdIssuer: '${environment().authentication.loginEndpoint}${entraTenantId}/v2.0'
-        }
-        login: {
-          loginParameters: [
-            'scope=openid profile email offline_access ${entraAudience}/user_impersonation'
-          ]
-        }
-        validation: {
-          allowedAudiences: [
-            portalAuthClientId
-            entraAudience
-          ]
-        }
-      }
-    }
-    login: {
-      tokenStore: {
-        enabled: true
-        azureBlobStorage: {
-          blobContainerUri: '${tokenStorage!.properties.primaryEndpoints.blob}${tokenStoreContainerName}'
-          managedIdentityResourceId: apiIdentity.id
-        }
-      }
-    }
-  }
-  dependsOn: [
-    tokenStoreBlobContributor
-    tokenStoreContainer
-  ]
-}
-
 output acrName string = acr.name
 output acrLoginServer string = acr.properties.loginServer
 output keyVaultName string = keyVault.name
@@ -469,4 +387,3 @@ output portalFqdn string = portalApp.properties.configuration.ingress.fqdn
 output portalUrl string = 'https://${portalApp.properties.configuration.ingress.fqdn}'
 output apiIdentityClientId string = apiIdentity.properties.clientId
 output apiIdentityPrincipalId string = apiIdentity.properties.principalId
-output portalAuthEnabled bool = portalAuthEnabled

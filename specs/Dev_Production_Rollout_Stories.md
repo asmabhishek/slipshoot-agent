@@ -26,7 +26,7 @@
 | `[x]` | **PROD-04** | Internal Agent Turn API & Foundry Invocations Bridge | `PROD-03` | `c6f8420` |
 | `[x]` | **PROD-05** | Production Dockerfiles & Bicep Infrastructure (`rg-salesagent-dev`) | `PROD-04` | committed |
 | `[ ]` | **PROD-06** | Unified CI/CD Pipelines & Live End-to-End Verification | `PROD-05` | — |
-| `[ ]` | **PROD-07** | Built-in Staff Accounts: Encrypted Username/Password Login & Profiles (replaces Entra staff sign-in) | `PROD-05` | — |
+| `[x]` | **PROD-07** | Built-in Staff Accounts: Encrypted Username/Password Login & Profiles (replaces Entra staff sign-in) | `PROD-05` | `c02ac18`…07e |
 
 ---
 
@@ -135,7 +135,7 @@ Set-Location backend
 
 **Dependencies:** `PROD-02`.
 
-**Azure / Entra Checkpoint:** Create Entra ID App Registration (`salesagent-portal-api`) with App Roles `Admin`, `Manager`, `Sales`, and assign staff users. Automated by `scripts/setup-entra-dev.ps1` (idempotent: identifier URI `api://salesagent-portal-api`, self-pre-authorized `user_impersonation` scope, v2 access tokens whose `aud` is the client ID, role assignments, and the Easy Auth client secret stored in Key Vault as `portal-auth-client-secret`).
+**Azure / Entra Checkpoint:** Create Entra ID App Registration (`salesagent-portal-api`) with App Roles `Admin`, `Manager`, `Sales`, and assign staff users. Originally automated by `scripts/setup-entra-dev.ps1` (identifier URI `api://salesagent-portal-api`, v2 access tokens, role assignments, Easy Auth client secret `portal-auth-client-secret`). **Superseded by PROD-07:** staff sign-in no longer uses Entra; the script was retired in step 07e and replaced by `scripts/setup-staff-login-dev.ps1`.
 
 **Target Files:**
 - `backend/pyproject.toml` (add `PyJWT[crypto]` if not already present)
@@ -300,7 +300,7 @@ curl -fsS https://<ca-salesagent-api-fqdn>/healthz
 | **07b** | Backend API: `/api/auth/*`, session-cookie `current_staff_user` replacing Entra staff auth in all environments, must-change-password gate, profile and account administration endpoints, audit; Entra verifier kept only for `/internal/agent/*` and no longer required by settings. | same + new `test_staff_accounts.py`, updated `test_auth.py` |
 | **07c** | Portal: sign-in page (WebCrypto RSA-OAEP), forced password change, **My profile** page (profile, photo, password, working hours), **Users** admin page (create, edit, disable, reset with one-time password display), sign-out; proxy relays cookies and `/api/auth/*`; "Viewing as" switcher and `X-Local-*` headers removed. | `npm run typecheck`, `npm run build`, browser check |
 | **07d** | Simulator sales pane: sign in with a staff account through the simulator server (encrypted the same way), calls use the session instead of `X-Local-User`. | `npm run build`, `npm test` |
-| **07e** | Azure `dev`: remove Easy Auth, Blob token store and Entra audience from `infra/dev/main.bicep`; add Key Vault secrets for the login private key and bootstrap admin; rebuild and push images; redeploy; delete the Entra app registration and its Key Vault secret; retire `scripts/setup-entra-dev.ps1`; update `AGENTS.md`. | `az bicep build`, deployment, live browser sign-in |
+| **07e** | Azure `dev`: remove Easy Auth, Blob token store and Entra audience from `infra/dev/main.bicep`; add Key Vault secrets for the login private key and bootstrap admin; rebuild and push images; redeploy; delete the Entra app registration and its Key Vault secret; retire `scripts/setup-entra-dev.ps1`; update `AGENTS.md`. **Done:** Easy Auth and token store removed (the live `authConfigs/current` was deleted, since incremental deployments keep it); `scripts/setup-staff-login-dev.ps1` creates Key Vault secrets `staff-login-private-key` and `staff-bootstrap-admin-password` (bootstrap admin `admin`); `SALESAGENT_ENTRA_AUDIENCE` stays `api://salesagent-portal-api` for `/internal/agent/*` only. Deleting the Entra app registration, `portal-auth-client-secret` and the token-store storage account awaits owner approval. | `az bicep build`, deployment, live browser sign-in |
 
 **Acceptance Criteria:**
 - No staff route accepts `X-Local-User`, an Entra token or Easy Auth headers; without a valid session cookie `/api/staff/*` returns `401`.

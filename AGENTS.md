@@ -13,7 +13,7 @@ Read this file first before scanning the repository. It maps every feature to it
 | `portal/` | Next.js local sales & operations portal (port `3000`). |
 | `specs/` | Authoritative requirements (`AI_Sales_Agent_Requirements.md`), `Foundation_Stories.md`, `Open_Questions.md`, `Core_Engine_Architecture.md`. |
 | `docs/` | **Read-only** original brief/proposal reference documents. Never edit `docs/`. |
-| `scripts/` | Windows PowerShell scripts (`setup.ps1`, `run.ps1`, `simulator.ps1`, `portal.ps1`, `check-azure.ps1`, `setup-entra-dev.ps1`). |
+| `scripts/` | Windows PowerShell scripts (`setup.ps1`, `run.ps1`, `simulator.ps1`, `portal.ps1`, `check-azure.ps1`, `setup-staff-login-dev.ps1`). |
 | `.github/agents/` | Custom GitHub Copilot agents (`sales-agent-engineer.agent.md`, `requirements-steward.agent.md`). |
 
 ---
@@ -38,7 +38,7 @@ Use this table to jump directly to the owning files without broad searches.
 | **Built-in staff accounts (PROD-07): scrypt passwords, sessions, encrypted login envelope, profiles, DB roster** | `backend/src/salesagent/staff_accounts/` (`accounts.py`, `passwords.py`, `sessions.py`, `challenge.py`, `schema.py`), roster use in `conversation_flow/ownership.py` | `backend/tests/test_staff_accounts.py` |
 | **Dual-backend persistence (SQLite & PostgreSQL)** | `backend/src/salesagent/persistence/database.py`, `migrations.py`, `dialect.py` | `backend/tests/test_migrations.py`, `backend/tests/test_persistence_postgres.py` |
 | **Azure `dev` infrastructure & containers** | `infra/dev/main.bicep`, `infra/dev/modules/postgres-admin.bicep`, `backend/Dockerfile`, `portal/Dockerfile` | `az bicep build --file infra/dev/main.bicep` |
-| **Azure `dev` Entra sign-in (app registration, roles, Easy Auth secret)** | `scripts/setup-entra-dev.ps1`, `infra/dev/main.bicep` (`portalAuthClientId`, portal `authConfigs`, token store), `portal/app/api/backend/[...path]/route.ts` | Sign in at the portal URL; API logs show `200` on `/api/staff/*` |
+| **Azure `dev` staff sign-in (Key Vault login key & bootstrap admin `admin`; no Easy Auth)** | `scripts/setup-staff-login-dev.ps1`, `infra/dev/main.bicep` (`loginPrivateKeySecretName`, `bootstrapAdmin*`, API `secrets`), `portal/app/api/backend/[...path]/route.ts` | Sign in at the portal URL; `/api/auth/login` sets a `Secure` HttpOnly cookie |
 | **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
 | **WhatsApp two-pane simulator** (sales pane signs in with a staff account; session cookie held by the simulator server, sealed RSA-OAEP credentials) | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
 

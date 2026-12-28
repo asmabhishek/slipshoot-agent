@@ -51,6 +51,6 @@ The page refreshes every 5 seconds. The layout has a side menu on wide screens a
 
 ## How it talks to the backend
 
-The browser only calls the portal's own origin. `next.config.mjs` forwards `/api/backend/*` to `${BACKEND_URL}/local/*` (default `http://127.0.0.1:8000`), so the backend needs no CORS. The backend's `/local` API refuses requests whose `Host` is not loopback (DNS rebinding) and requires `X-Local-Admin: 1` on every state-changing request, which a web page on another origin cannot send. This is protection from other web pages, not authentication.
+The browser only calls the portal's own origin. The route handler `app/api/backend/[...path]/route.ts` forwards `/api/backend/auth/*` to `${BACKEND_URL}/api/auth/*` and everything else to `${BACKEND_URL}${BACKEND_API_PREFIX}/*` (defaults `http://127.0.0.1:8000` and `/api/staff`), so the backend needs no CORS. Only the `salesagent_session` cookie and the `X-Salesagent-Request` anti-forgery header are forwarded; the backend's `Set-Cookie` is relayed back. Staff sign in with built-in accounts (PROD-07): the sign-in form seals the username and password with the backend's one-time RSA-OAEP key, so only ciphertext leaves the browser, and the session cookie is HttpOnly and SameSite=strict (and `Secure` outside local).
 
 Next.js telemetry is disabled in `scripts\portal.ps1`. TypeScript is pinned to 5.9 because Next.js type-checks through the TypeScript JavaScript API.
