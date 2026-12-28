@@ -35,8 +35,8 @@ Start the backend and simulator in separate terminals with [run.ps1](../scripts/
 
 1. Choose a customer or **Add new prospect**. Names, numbers and optional first-message ad IDs persist in the ignored `simulator/data/prospects.json` file. Both panes follow that number. Only the simulator's recent messages are displayed; backend records have their own lifetime.
 2. Send “I want to talk to a real person” on the left. Use the three-dot menu for ad ID, message age or an image media ID. Attachments are downloadable in both panes for this tab's lifetime; the backend receives a text reference, not the file bytes.
-3. On the right select the manager, choose **Assign**, then switch to the assigned salesperson. Use **Take over** or send a reply. The backend enforces assignment, availability and contact policy. Customer-side author labels are off by default.
-4. During working hours, send another customer message to see the agent stay silent. Set a 30-minute meeting and send again to see the agent cover. Return to the working schedule or **Hand back**. Presence changes apply to that staff member across local chats. The centre panel shows backend ownership and audit events.
+3. On the right choose **+ Sign in** and sign in with a staff account from the sales portal's **Users** page (a new account sets its own password first). The page encrypts the username and password with the backend's one-time key before sending them, and the simulator server keeps the session cookie; the page never sees it. Sign in a salesperson and a manager to switch between them with the chips, and **Sign out** when done. Restarting the simulator or changing the webhook signs everyone out. Send a reply to take over. The backend enforces assignment, availability and contact policy. Customer-side author labels are off by default.
+4. During working hours, send another customer message to see the agent stay silent. Set a 30-minute meeting and send again to see the agent cover. Return to the working schedule. Presence changes apply to that staff member across local chats. The centre panel shows backend ownership and audit events.
 
 ### Connect it to the backend
 

@@ -2,24 +2,6 @@ const form = (id) => document.getElementById(id);
 const notice = form("notice");
 const config = form("config");
 const outbound = form("status").elements.namedItem("id");
-const inbound = form("inbound");
-const imageFile = inbound.elements.namedItem("imageFile");
-const messageType = inbound.elements.namedItem("type");
-const messageContent = inbound.elements.namedItem("content");
-const imagePreview = form("imagePreview");
-const maxImageBytes = 5 * 1024 * 1024;
-let previewUrl;
-const sampleImages = [
-  ["DEC-CUSH-01", "Block-print cushion"],
-  ["DEC-VASE-01", "Ceramic vase"],
-  ["DEC-ART-01", "Canvas wall art"],
-  ["DEC-LAMP-01", "Pendant lamp"],
-  ["DEC-LAMP-02", "Brass diya lamp"],
-  ["DEC-RUG-01", "Dhurrie rug"],
-  ["DEC-MIRR-01", "Round mirror"],
-  ["DEC-PLNT-01", "Hanging planter"],
-];
-const sampleProductIds = new Set(sampleImages.map(([productId]) => productId));
 
 async function api(action, data) {
   const response = await fetch(`/sim/whatsapp/${action}`, data === undefined ? {} : {
@@ -196,22 +178,22 @@ async function update(state, request) {
   let thread, presence, problem;
   if (connected) {
     try {
-      users = backend === webhook && team.length ? team : (await staff("users")).filter(
-        (u) => u.role === "sales" || u.role === "manager");
-      person = users.find((u) => u.id === me.id) ?? users.find((u) => u.role === "sales") ?? users[0];
-      if (!person) throw new Error("No sales team configured.");
-      ({ thread, presence } = await staff("view", { user: person.id, receipt: inbound }));
+      users = await staff("users");
+      person = users.find((u) => u.id === me.id) ?? users[0];
+      if (!person) problem = "Sign in a staff account to see this chat as the sales team does.";
+      else if (person.must_change_password) problem = `Set a new password for ${person.name} to continue.`;
+      else ({ thread, presence } = await staff("view", { user: person.id, receipt: inbound }));
     } catch (error) {
       problem = error.message;
     }
   }
   if (request !== revision) return;
-  const key = JSON.stringify([current, thread, presence, person?.id, webhook, problem, state.config.displayNumber,
+  const key = JSON.stringify([current, thread, presence, users, person?.id, webhook, problem, state.config.displayNumber,
     Math.ceil(Math.max(0, windowLeftMs(current)) / 3600000)]);
   customers = list;
   if (viewKey === key) return;
   viewKey = key;
-  backend = webhook;
+  backend = connected ? webhook : "";
   team = users;
   me = person ?? { name: "Staff" };
   me.presence = presence?.reason === "meeting" ? "meeting" : presence?.available ? "online" : "off";
@@ -243,7 +225,7 @@ async function update(state, request) {
     chip.setAttribute("role", "tab");
     chip.setAttribute("aria-selected", String(u.id === me.id));
     if (u === me) chip.append(node("span", `dot ${me.presence}`));
-    chip.append(u.name + (u.role === "manager" ? " (manager)" : ""));
+    chip.append(u.name + (u.role === "sales" ? "" : ` (${u.role})`));
     chip.onclick = () => {
       if (me === u) return;
       me = u;
@@ -254,7 +236,17 @@ async function update(state, request) {
     };
     return chip;
   }));
-  if (!team.length) $("#salesChips").textContent = "Not connected";
+  if (backend) {
+    const signIn = node("button", "chip add", "+ Sign in");
+    signIn.onclick = () => openSignIn();
+    $("#salesChips").append(signIn);
+    if (team.includes(me)) {
+      const signOut = node("button", "chip quiet", "Sign out");
+      signOut.title = `Sign ${me.name} out of the sales pane`;
+      signOut.onclick = () => void signOutMe();
+      $("#salesChips").append(signOut);
+    }
+  } else $("#salesChips").textContent = "Not connected";
   renderSales(thread);
   for (const side of Object.keys(phones)) renderChat(side);
   $(".stage").inert = false;
@@ -271,7 +263,7 @@ function renderSales(thread) {
   const banner = $(".banner", root);
   banner.hidden = true;
   banner.replaceChildren();
-  const manager = me.role === "manager";
+  const manager = me.role === "manager" || me.role === "admin";
   const allowed = thread?.accessible && (
     manager || thread.assigned_to === me.name || thread.answering?.staff === me.name
   );
@@ -279,7 +271,9 @@ function renderSales(thread) {
   $(".field-wrap", root).hidden = $(".send", root).hidden = locked;
   const lock = $(".composer-lock", root);
   lock.hidden = !locked;
-  lock.textContent = !team.length ? "Connect the local sales backend to reply."
+  lock.textContent = !backend ? "Connect the local sales backend to reply."
+    : !team.length ? "Sign in a staff account to reply."
+    : me.must_change_password ? `Set a new password for ${me.name} to reply.`
     : !receipt ? "Waiting for a customer message." : !windowOpen(cur)
     ? "24-hour window closed. Only approved templates are allowed."
     : !allowed ? (cur.staff ? `Handled by ${cur.staff}.` : "AI agent is handling this chat.") : "";
@@ -301,6 +295,79 @@ async function change(op, data) {
 
 function salesSend({ text }) {
   return change("messages", { text });
+}
+
+function base64(bytes) {
+  let binary = "";
+  for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+// Encrypts {...values, nonce} with the backend's one-time RSA-OAEP challenge key, so readable
+// usernames and passwords never leave this page (the simulator server only relays the envelope).
+async function sealed(values) {
+  if (!globalThis.crypto?.subtle) throw new Error("This browser cannot encrypt the sign-in. Open the simulator on 127.0.0.1.");
+  const challenge = await api("staff", { op: "challenge" });
+  const spki = Uint8Array.from(atob(challenge.public_key), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("spki", spki, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
+  const plain = new TextEncoder().encode(JSON.stringify({ ...values, nonce: challenge.nonce }));
+  return { nonce: challenge.nonce, ciphertext: base64(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, key, plain)) };
+}
+
+let changingFor;
+function openSignIn(person) {
+  changingFor = person;
+  const target = $("#signInForm");
+  target.reset();
+  for (const group of target.querySelectorAll("[data-mode]")) {
+    const on = group.dataset.mode === (person ? "change" : "login");
+    group.hidden = !on;
+    for (const input of group.querySelectorAll("input")) input.disabled = !on;
+  }
+  $("#signInTitle").textContent = person ? `Set a new password for ${person.name}` : "Sign in to the sales pane";
+  $("[type=submit]", target).textContent = person ? "Change password" : "Sign in";
+  $("[role=alert]", target).textContent = "";
+  if (!$("#signIn").open) $("#signIn").showModal();
+}
+
+async function submitSignIn(event) {
+  event.preventDefault();
+  const target = event.currentTarget;
+  const submit = $("[type=submit]", target);
+  const values = Object.fromEntries(new FormData(target));
+  submit.disabled = true;
+  try {
+    let who;
+    if (changingFor) {
+      if (values.next !== values.repeat) throw new Error("The new passwords do not match.");
+      who = await api("staff", { op: "password", user: changingFor.id,
+        ...(await sealed({ current_password: values.current, new_password: values.next })) });
+    } else {
+      who = await api("staff", { op: "login",
+        ...(await sealed({ username: values.username.trim().toLowerCase(), password: values.password })) });
+    }
+    me = who;
+    if (who.must_change_password) openSignIn(who);
+    else {
+      $("#signIn").close();
+      show(changingFor ? `New password set for ${who.name}.` : `Signed in as ${who.name}.`);
+    }
+    switchView();
+  } catch (error) {
+    $("[role=alert]", target).textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function signOutMe() {
+  const who = me;
+  try {
+    await staff("logout");
+    show(`${who.name} signed out of the sales pane.`);
+  } catch (error) { fail(error); }
+  me = { name: "Staff", presence: "off" };
+  switchView();
 }
 
 function messageOptions() {
@@ -347,6 +414,8 @@ $("#options form").onsubmit = (e) => {
   else show("Message options applied to the next customer message.");
 };
 $("#addCancel").onclick = () => $("#addDialog").close();
+$("#signInForm").onsubmit = submitSignIn;
+$("#signInCancel").onclick = () => $("#signIn").close();
 $("#cancelOptions").onclick = () => { $("#options form").reset(); $("#options").close(); };
 $("#options").oncancel = () => $("#options form").reset();
 $("#customerPicker").onclick = openPicker;

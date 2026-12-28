@@ -111,18 +111,37 @@ function loadProspects(path: string) {
   return entries.map((entry: unknown) => prospect(object(entry)));
 }
 
-async function local(webhook: string, route: string, user: string, method = "GET", data?: object) {
+const SESSION_COOKIE = "salesagent_session";
+
+/** A staff member signed in to the sales pane; the session cookie never leaves this server. */
+type StaffSession = { cookie: string; me: Record<string, unknown> };
+
+/** The sealed `{nonce, ciphertext}` envelope the page encrypted with the backend's challenge key. */
+function envelope(body: Record<string, unknown>) {
+  return { nonce: string(body.nonce, "nonce", 64), ciphertext: string(body.ciphertext, "ciphertext", 1024) };
+}
+
+async function backend(webhook: string, path: string,
+  options: { method?: string; data?: object | undefined; cookie?: string } = {}) {
   if (!webhook) throw new HttpError(400, "Configure the local backend webhook first.");
   const base = callbackUrl(webhook);
   if (base.pathname !== "/webhooks/whatsapp") throw new HttpError(400, "Not a sales backend webhook.");
-  const response = await fetch(new URL(`/local/${route}`, base), {
-    method, redirect: "error", signal: AbortSignal.timeout(12000),
-    headers: { "X-Local-User": user, "X-Local-Admin": "1", "Content-Type": "application/json" },
-    ...(data ? { body: JSON.stringify(data) } : {}),
+  const response = await fetch(new URL(path, base), {
+    method: options.method ?? "GET", redirect: "error", signal: AbortSignal.timeout(12000),
+    headers: {
+      "Content-Type": "application/json",
+      "X-Salesagent-Request": "1",
+      ...(options.cookie ? { Cookie: `${SESSION_COOKIE}=${options.cookie}` } : {}),
+    },
+    ...(options.data ? { body: JSON.stringify(options.data) } : {}),
   }).catch((error: unknown) => {
     if (!(error instanceof TypeError || error instanceof DOMException)) throw error;
     throw new HttpError(502, "Cannot reach the local sales backend. Check the webhook and backend process.");
   });
+  const cookie = response.headers.getSetCookie()
+    .map((header) => header.split(";", 1)[0] ?? "")
+    .find((pair) => pair.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+  if (response.status === 204) return { result: null, cookie };
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new HttpError(502, "Expected JSON from the local sales backend.");
   }
@@ -131,7 +150,7 @@ async function local(webhook: string, route: string, user: string, method = "GET
     const detail = object(result).detail;
     throw new HttpError(response.status, typeof detail === "string" ? detail : `Backend error ${response.status}`);
   }
-  return result;
+  return { result, cookie };
 }
 
 export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {},
@@ -157,6 +176,7 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {},
   const read = new Set<string>();
   const sent = new Map<string, { id: string; to: string; summary: string }>();
   const chat = new Map<string, ChatMessage>();
+  const staffSessions = new Map<string, StaffSession>();
 
   function record(message: ChatMessage) {
     chat.set(message.id, message);
@@ -258,21 +278,58 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {},
       case "staff": {
         const { webhook } = config;
         if (body.op === "users") {
-          json(res, 200, await local(webhook, "users", ""));
+          json(res, 200, [...staffSessions.values()].map((session) => session.me));
+          return true;
+        }
+        if (body.op === "challenge") {
+          json(res, 200, (await backend(webhook, "/api/auth/challenge")).result);
+          return true;
+        }
+        if (body.op === "login") {
+          const { result, cookie } = await backend(webhook, "/api/auth/login", { method: "POST", data: envelope(body) });
+          const me = object(result);
+          if (!cookie || typeof me.id !== "string") throw new HttpError(502, "The sales backend did not start a session.");
+          const previous = staffSessions.get(me.id);
+          staffSessions.set(me.id, { cookie, me });
+          if (previous) {
+            await backend(webhook, "/api/auth/logout", { method: "POST", cookie: previous.cookie }).catch(() => undefined);
+          }
+          json(res, 200, me);
           return true;
         }
         const user = string(body.user, "staff ID");
-        if (!/^[a-z0-9_-]+$/i.test(user)) throw new HttpError(400, "Invalid staff ID.");
+        const session = staffSessions.get(user);
+        if (!session) throw new HttpError(401, "Sign in to the sales pane first.");
+        const call = async (path: string, method = "GET", data?: object) => {
+          try {
+            return (await backend(webhook, path, { method, data, cookie: session.cookie })).result;
+          } catch (error) {
+            if (error instanceof HttpError && error.status === 401) staffSessions.delete(user);
+            throw error;
+          }
+        };
+        const staffApi = (route: string, method = "GET", data?: object) => call(`/api/staff/${route}`, method, data);
+        if (body.op === "logout") {
+          staffSessions.delete(user);
+          await call("/api/auth/logout", "POST").catch(() => undefined);
+          json(res, 200, { ok: true });
+          return true;
+        }
+        if (body.op === "password") {
+          session.me = object(await call("/api/auth/password", "POST", envelope(body)));
+          json(res, 200, session.me);
+          return true;
+        }
         if (body.op === "meeting") {
           if (body.minutes !== 0 && body.minutes !== 30) throw new HttpError(400, "Choose 0 or 30 minutes.");
-          json(res, 200, await local(webhook, "me/presence", user, "PUT", { meeting_minutes: body.minutes }));
+          json(res, 200, await staffApi("me/presence", "PUT", { meeting_minutes: body.minutes }));
           return true;
         }
         const receipt = body.receipt ? chat.get(string(body.receipt, "receipt")) : undefined;
         if (body.receipt && receipt?.direction !== "inbound") throw new HttpError(400, "Unknown inbound receipt.");
-        const lookup = receipt ? local(webhook, `simulator/chat?message_id=${encodeURIComponent(receipt.id)}`, user) : null;
+        const lookup = receipt ? staffApi(`simulator/chat?message_id=${encodeURIComponent(receipt.id)}`) : null;
         if (body.op === "view") {
-          const [thread, presence] = await Promise.all([lookup, local(webhook, "me/presence", user)]);
+          const [thread, presence] = await Promise.all([lookup, staffApi("me/presence")]);
           json(res, 200, { thread, presence });
           return true;
         }
@@ -281,10 +338,9 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {},
           throw new HttpError(403, "Conversation unavailable for this user.");
         }
         if (body.op === "assign") {
-          await local(webhook, `leads/${thread.lead_id}/assignee`, user, "PUT",
-            { assigned_to: string(body.name, "salesperson") });
+          await staffApi(`leads/${thread.lead_id}/assignee`, "PUT", { assigned_to: string(body.name, "salesperson") });
         } else if (body.op === "takeover" || body.op === "handback" || body.op === "messages") {
-          const result = object(await local(webhook, `conversations/${thread.id}/${body.op}`, user, "POST",
+          const result = object(await staffApi(`conversations/${thread.id}/${body.op}`, "POST",
             body.op === "messages" ? { body: string(body.text, "message", 1000) } : {}));
           if (body.op === "messages" && result.outcome !== "sent") {
             throw new HttpError(409, `Message not sent: ${result.outcome}`);
@@ -330,6 +386,8 @@ export function createWhatsApp(defaults: Partial<WhatsAppDefaults> = {},
           sent.clear();
           chat.clear();
         }
+        // Sessions belong to the backend that issued them.
+        if (next.webhook !== config.webhook) staffSessions.clear();
         config = next;
         json(res, 200, settings());
         return true;

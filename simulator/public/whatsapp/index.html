@@ -121,6 +121,28 @@
     </form>
   </dialog>
 
+  <dialog id="signIn" aria-labelledby="signInTitle">
+    <form id="signInForm" method="dialog">
+      <h2 id="signInTitle">Sign in to the sales pane</h2>
+      <p class="hint">Use a staff account from the sales portal. This page encrypts the password before sending it; the simulator keeps the session on its server.</p>
+      <div data-mode="login">
+        <label>Username <input name="username" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+        <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+      </div>
+      <div data-mode="change" hidden>
+        <label>Temporary password <input name="current" type="password" required autocomplete="current-password" disabled></label>
+        <label>New password <small>at least 12 characters</small>
+          <input name="next" type="password" required minlength="12" autocomplete="new-password" disabled></label>
+        <label>Repeat new password <input name="repeat" type="password" required minlength="12" autocomplete="new-password" disabled></label>
+      </div>
+      <span role="alert"></span>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="signInCancel">Cancel</button>
+        <button type="submit" class="btn primary">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="options">
     <form method="dialog" class="drawer-body">
       <h2>Next customer message</h2>

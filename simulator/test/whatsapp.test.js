@@ -296,3 +296,60 @@ test("refuses external callbacks, does not follow redirects, and blocks cross-or
     { ok: false, detail: "Callback returned HTTP 307." });
   assert.equal(followed, false);
 });
+
+test("signs the sales pane in with a sealed envelope and keeps the session cookie on the server", async (t) => {
+  const seen = [];
+  let valid = "s3cret-token";
+  const backend = await start(t, createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    seen.push({ method: req.method, url: req.url, body, cookie: req.headers.cookie,
+      request: req.headers["x-salesagent-request"], local: req.headers["x-local-user"] ?? req.headers["x-local-admin"] });
+    const reply = (status, data, headers = {}) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify(data));
+    };
+    const me = { id: "riya", name: "Riya", role: "sales", must_change_password: false };
+    if (req.url === "/api/auth/challenge") return reply(200, { nonce: "n1", public_key: "spki", algorithm: "RSA-OAEP-256" });
+    if (req.url === "/api/auth/login") {
+      return reply(200, me, { "Set-Cookie": `salesagent_session=${valid}; HttpOnly; Path=/; SameSite=strict` });
+    }
+    if (req.headers.cookie !== `salesagent_session=${valid}`) return reply(401, { detail: "Sign in required" });
+    if (req.url === "/api/auth/logout") return res.writeHead(204).end();
+    if (req.url === "/api/staff/me/presence") return reply(200, { available: true });
+    return reply(404, { detail: "Not found" });
+  }));
+  const { configure, control } = await fixture(t);
+  await configure({ webhook: `${backend}/webhooks/whatsapp` });
+  const staff = async (data) => {
+    const response = await control("staff", data);
+    return { status: response.status, cookie: response.headers.get("set-cookie"), body: await response.json() };
+  };
+
+  assert.equal((await staff({ op: "meeting", user: "riya", minutes: 30 })).status, 401);
+  assert.equal((await staff({ op: "challenge" })).body.nonce, "n1");
+  const login = await staff({ op: "login", nonce: "n1", ciphertext: "sealed-bytes" });
+  assert.equal(login.status, 200);
+  assert.equal(login.cookie, null);
+  assert.doesNotMatch(JSON.stringify(login.body), /s3cret/);
+  const relayed = seen.find((entry) => entry.url === "/api/auth/login");
+  assert.deepEqual(relayed.body, { nonce: "n1", ciphertext: "sealed-bytes" });
+  assert.equal(relayed.request, "1");
+  assert.deepEqual((await staff({ op: "users" })).body.map((u) => u.id), ["riya"]);
+
+  assert.equal((await staff({ op: "meeting", user: "riya", minutes: 30 })).status, 200);
+  const presence = seen.findLast((entry) => entry.url === "/api/staff/me/presence");
+  assert.equal(presence.method, "PUT");
+  assert.equal(presence.cookie, "salesagent_session=s3cret-token");
+  assert.ok(seen.every((entry) => entry.local === undefined && !entry.url.startsWith("/local/")));
+
+  valid = "rotated";
+  assert.equal((await staff({ op: "meeting", user: "riya", minutes: 0 })).status, 401);
+  assert.deepEqual((await staff({ op: "users" })).body, []);
+
+  valid = "s3cret-token";
+  await staff({ op: "login", nonce: "n2", ciphertext: "sealed-bytes" });
+  assert.equal((await staff({ op: "logout", user: "riya" })).status, 200);
+  assert.equal(seen.at(-1).url, "/api/auth/logout");
+  assert.deepEqual((await staff({ op: "users" })).body, []);
+});

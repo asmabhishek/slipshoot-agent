@@ -74,6 +74,10 @@ small { color: var(--muted); font-weight: 400; }
 .chips { display: flex; gap: .4rem; flex: 1; min-width: 0; overflow-x: auto; padding: 2px; }
 .chip { display: flex; align-items: center; gap: .4rem; background: #fff; border: 1px solid var(--line); border-radius: 99px; padding: .35rem .8rem .35rem .65rem; font-weight: 600; white-space: nowrap; }
 .chip small { font-weight: 400; }
+.chip.add { border-style: dashed; color: var(--green-dark); }
+.chip.quiet { color: #54656f; font-weight: 500; }
+#signInForm [data-mode] { display: grid; gap: .8rem; }
+#signInForm [hidden] { display: none; }
 .chip[aria-selected="true"] { background: var(--green); border-color: var(--green); color: #fff; }
 .chip[aria-selected="true"] small { color: #c8ece4; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa6ad; flex: none; }
@@ -216,17 +220,17 @@ small { color: var(--muted); font-weight: 400; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: .85rem 1rem; background: var(--green); color: #fff; }
 .drawer-head .icon-btn { color: #fff; }
 .drawer-body { overflow-y: auto; padding: 1rem; display: grid; gap: 1rem; }
-.drawer fieldset, #addForm { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: .8rem; display: grid; gap: .65rem; margin: 0; }
+.drawer fieldset, #addForm, #signInForm { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: .8rem; display: grid; gap: .65rem; margin: 0; }
 .drawer legend { font-weight: 700; font-size: .8rem; padding: 0 .3rem; }
-.drawer label, #addForm label { display: grid; gap: .25rem; font-size: .82rem; font-weight: 600; }
-.drawer input, #addForm input { border: 1px solid var(--line); border-radius: 8px; padding: .5rem; width: 100%; }
-.drawer input:focus, #addForm input:focus, .drawer select:focus { outline: 2px solid rgb(0 168 132 / .4); border-color: var(--accent); }
+.drawer label, #addForm label, #signInForm label { display: grid; gap: .25rem; font-size: .82rem; font-weight: 600; }
+.drawer input, #addForm input, #signInForm input { border: 1px solid var(--line); border-radius: 8px; padding: .5rem; width: 100%; }
+.drawer input:focus, #addForm input:focus, #signInForm input:focus, .drawer select:focus { outline: 2px solid rgb(0 168 132 / .4); border-color: var(--accent); }
 .drawer-actions, .dialog-actions { display: flex; gap: .6rem; justify-content: flex-end; flex-wrap: wrap; }
 .team-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; font-size: .85rem; }
 .team-list li { display: flex; justify-content: space-between; }
 dialog { border: 0; border-radius: 14px; padding: 0; width: min(420px, 94vw); box-shadow: 0 12px 40px rgb(17 27 33 / .4); }
 dialog::backdrop { background: rgb(17 27 33 / .5); }
-#addForm { border: 0; padding: 1.2rem; gap: .8rem; }
+#addForm, #signInForm { border: 0; padding: 1.2rem; gap: .8rem; }
 .toast { position: fixed; left: 50%; bottom: 1.4rem; transform: translateX(-50%); background: #111b21; color: #fff; padding: .6rem 1.1rem; border-radius: 10px; z-index: 80; font-size: .88rem; box-shadow: 0 6px 20px rgb(0 0 0 / .3); }
 
 .seg a { color: var(--green-dark); text-decoration: none; padding: .45rem .75rem; }
@@ -246,7 +250,7 @@ dialog::backdrop { background: rgb(17 27 33 / .5); }
 #events { display: grid; gap: .4rem; margin-top: .75rem; }
 #events details { min-width: 0; }
 #events pre { max-height: 20rem; overflow: auto; }
-#addForm [role="alert"] { color: #a83020; }
+#addForm [role="alert"], #signInForm [role="alert"] { color: #a83020; }
 @media (max-width: 1120px) {
   .stage { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .rail { grid-column: 1 / -1; grid-row: 2; margin-top: 0; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }

@@ -40,7 +40,7 @@ Use this table to jump directly to the owning files without broad searches.
 | **Azure `dev` infrastructure & containers** | `infra/dev/main.bicep`, `infra/dev/modules/postgres-admin.bicep`, `backend/Dockerfile`, `portal/Dockerfile` | `az bicep build --file infra/dev/main.bicep` |
 | **Azure `dev` Entra sign-in (app registration, roles, Easy Auth secret)** | `scripts/setup-entra-dev.ps1`, `infra/dev/main.bicep` (`portalAuthClientId`, portal `authConfigs`, token store), `portal/app/api/backend/[...path]/route.ts` | Sign in at the portal URL; API logs show `200` on `/api/staff/*` |
 | **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
-| **WhatsApp two-pane simulator** | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
+| **WhatsApp two-pane simulator** (sales pane signs in with a staff account; session cookie held by the simulator server, sealed RSA-OAEP credentials) | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
 
 ---
 
