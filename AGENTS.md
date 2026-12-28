@@ -13,7 +13,7 @@ Read this file first before scanning the repository. It maps every feature to it
 | `portal/` | Next.js local sales & operations portal (port `3000`). |
 | `specs/` | Authoritative requirements (`AI_Sales_Agent_Requirements.md`), `Foundation_Stories.md`, `Open_Questions.md`, `Core_Engine_Architecture.md`. |
 | `docs/` | **Read-only** original brief/proposal reference documents. Never edit `docs/`. |
-| `scripts/` | Windows PowerShell scripts (`setup.ps1`, `run.ps1`, `simulator.ps1`, `portal.ps1`, `check-azure.ps1`). |
+| `scripts/` | Windows PowerShell scripts (`setup.ps1`, `run.ps1`, `simulator.ps1`, `portal.ps1`, `check-azure.ps1`, `setup-entra-dev.ps1`). |
 | `.github/agents/` | Custom GitHub Copilot agents (`sales-agent-engineer.agent.md`, `requirements-steward.agent.md`). |
 
 ---
@@ -36,6 +36,7 @@ Use this table to jump directly to the owning files without broad searches.
 | **Local & Entra staff API, internal agent API** | `backend/src/salesagent/api/local.py`, `local_users.py`, `auth.py`, `internal_agent.py` | `backend/tests/test_workday.py`, `backend/tests/test_handover.py`, `backend/tests/test_auth.py`, `backend/tests/test_internal_agent.py` |
 | **Dual-backend persistence (SQLite & PostgreSQL)** | `backend/src/salesagent/persistence/database.py`, `migrations.py`, `dialect.py` | `backend/tests/test_migrations.py`, `backend/tests/test_persistence_postgres.py` |
 | **Azure `dev` infrastructure & containers** | `infra/dev/main.bicep`, `infra/dev/modules/postgres-admin.bicep`, `backend/Dockerfile`, `portal/Dockerfile` | `az bicep build --file infra/dev/main.bicep` |
+| **Azure `dev` Entra sign-in (app registration, roles, Easy Auth secret)** | `scripts/setup-entra-dev.ps1`, `infra/dev/main.bicep` (`portalAuthClientId`, portal `authConfigs`, token store), `portal/app/api/backend/[...path]/route.ts` | Sign in at the portal URL; API logs show `200` on `/api/staff/*` |
 | **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
 | **WhatsApp two-pane simulator** | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
 
