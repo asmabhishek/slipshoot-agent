@@ -10,6 +10,7 @@ from salesagent.config import Settings
 from salesagent.conversation_flow import ConversationFlow
 from salesagent.knowledge import Catalogue, ProfileStore
 from salesagent.persistence import Database
+from salesagent.staff_accounts import LoginKey, SessionPolicy
 from salesagent.voice_agent import VoicePublisher
 
 
@@ -22,3 +23,5 @@ class Container:
     profiles: ProfileStore
     voice_agent: VoicePublisher
     clock: Callable[[], datetime]
+    login_key: LoginKey
+    session_policy: SessionPolicy

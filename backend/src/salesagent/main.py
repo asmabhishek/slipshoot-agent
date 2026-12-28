@@ -7,6 +7,7 @@ import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import cache
 
 import httpx
 from fastapi import FastAPI, Request, Response
@@ -29,7 +30,7 @@ from salesagent import (
 )
 from salesagent.adapters.whatsapp import WhatsAppAdapter
 from salesagent.agent_runtime import AgentRuntime
-from salesagent.api import auth, health, internal_agent, local, local_users, webhooks
+from salesagent.api import auth, health, internal_agent, local, local_users, staff_auth, webhooks
 from salesagent.config import Settings, get_settings
 from salesagent.contact_policy import ContactRules, PolicyEngine, TemplateRegistry
 from salesagent.container import Container
@@ -199,11 +200,19 @@ def create_app(
         return response
 
     app.state.settings = settings
-    app.state.container = Container(settings, db, flow, catalogue, profiles, voice_agent, clock)
+    app.state.container = Container(
+        settings, db, flow, catalogue, profiles, voice_agent, clock,
+        _login_key(settings),
+        staff_accounts.SessionPolicy(
+            idle=timedelta(minutes=settings.session_idle_minutes),
+            absolute=timedelta(hours=settings.session_absolute_hours),
+        ),
+    )  # fmt: skip
     app.state.worker = worker
+    _bootstrap_admin(settings, db, clock)
     if token_verifier is not None:
         app.state.token_verifier = token_verifier
-    elif settings.env != "local":
+    elif settings.entra_tenant_id and settings.entra_audience:
         app.state.token_verifier = auth.EntraTokenVerifier(
             settings.entra_tenant_id,
             settings.entra_audience,
@@ -213,7 +222,41 @@ def create_app(
     if settings.simulator_enabled:
         app.include_router(webhooks.router)
     app.include_router(internal_agent.router)
+    app.include_router(staff_auth.auth_router)
+    app.include_router(staff_auth.accounts_router)
     app.include_router(local.staff_router)
     if settings.env == "local":
         app.include_router(local.router)
     return app
+
+
+def _login_key(settings: Settings) -> staff_accounts.LoginKey:
+    if settings.login_private_key is not None and settings.login_private_key.get_secret_value():
+        return staff_accounts.LoginKey.from_pem(settings.login_private_key.get_secret_value())
+    if settings.env != "local":
+        logger.warning(
+            "SALESAGENT_LOGIN_PRIVATE_KEY is not set; using an in-memory sign-in key, "
+            "which only works with a single replica"
+        )
+    return _process_login_key()
+
+
+@cache
+def _process_login_key() -> staff_accounts.LoginKey:
+    """One generated key per process: key generation is slow and apps may be built repeatedly."""
+    return staff_accounts.LoginKey.generate()
+
+
+def _bootstrap_admin(settings: Settings, db: Database, clock: Callable[[], datetime]) -> None:
+    password = settings.bootstrap_admin_password
+    if not settings.bootstrap_admin_username or password is None:
+        return
+    try:
+        with db.transaction() as conn:
+            admin = staff_accounts.bootstrap_admin(
+                conn, settings.bootstrap_admin_username, password.get_secret_value(), clock()
+            )
+    except (staff_accounts.AccountError, staff_accounts.PasswordPolicyError) as exc:
+        raise RuntimeError(f"Cannot create the bootstrap admin: {exc}") from exc
+    if admin is not None:
+        logger.info("created bootstrap admin account %s", admin.username)

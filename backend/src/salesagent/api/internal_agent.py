@@ -21,7 +21,7 @@ def _verify_internal_caller(request: Request) -> str:
         return "local-agent"
     verifier: EntraTokenVerifier | None = getattr(request.app.state, "token_verifier", None)
     if verifier is None:
-        raise HTTPException(status_code=500, detail="Entra token verifier is not configured")
+        raise HTTPException(status_code=503, detail="The internal agent API is not configured")
     claims = verifier.decode_claims(extract_bearer_token(request))
     caller_oid = str(claims.get("oid") or claims.get("sub") or "").strip()
     allowed = {p.strip() for p in settings.internal_agent_allowed_principal_ids if p.strip()}

@@ -29,12 +29,21 @@ class Settings(BaseSettings):
     # "password" uses credentials in database_url (or local SQLite); "entra" acquires a fresh
     # Microsoft Entra access token for Azure Database for PostgreSQL Flexible Server.
     database_auth: Literal["password", "entra"] = "password"
-    # Microsoft Entra ID settings for staff API authentication in staging/production.
+    # Microsoft Entra ID settings, used only to verify the Foundry agent's managed identity on
+    # /internal/agent/* (staff sign in with built-in accounts, PROD-07).
     entra_tenant_id: str = ""
     entra_audience: str = ""
     entra_issuer: str = ""
     # Managed Identity object IDs (oid claims) allowed to call /internal/agent/* in non-local envs.
     internal_agent_allowed_principal_ids: list[str] = []
+    # RSA private key (PEM) that decrypts sign-in envelopes. Keep it in Key Vault; when blank an
+    # in-memory key is generated, which only works with a single replica.
+    login_private_key: SecretStr | None = None
+    # The first admin, created only while no staff account exists; must change the password.
+    bootstrap_admin_username: str = ""
+    bootstrap_admin_password: SecretStr | None = None
+    session_idle_minutes: int = Field(default=60, ge=5, le=480)
+    session_absolute_hours: int = Field(default=12, ge=1, le=24)
     cors_allowed_origins: list[str] = []
     default_timezone: str = "Asia/Kolkata"
     catalogue_path: Path = (
@@ -170,15 +179,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_auth(self) -> Settings:
-        if self.env != "local":
-            if not self.entra_tenant_id.strip():
-                raise ValueError(
-                    "SALESAGENT_ENTRA_TENANT_ID is required when SALESAGENT_ENV is not local"
-                )
-            if not self.entra_audience.strip():
-                raise ValueError(
-                    "SALESAGENT_ENTRA_AUDIENCE is required when SALESAGENT_ENV is not local"
-                )
+        if bool(self.bootstrap_admin_username.strip()) != bool(
+            self.bootstrap_admin_password and self.bootstrap_admin_password.get_secret_value()
+        ):
+            raise ValueError(
+                "Set both SALESAGENT_BOOTSTRAP_ADMIN_USERNAME and ..._PASSWORD, or neither"
+            )
+        if bool(self.entra_tenant_id.strip()) != bool(self.entra_audience.strip()):
+            raise ValueError("Set both SALESAGENT_ENTRA_TENANT_ID and ..._AUDIENCE, or neither")
         return self
 
     @model_validator(mode="after")

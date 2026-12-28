@@ -1,128 +1,182 @@
-"""Tests for Entra ID JWT authentication, role enforcement, and /api/staff routing."""
+"""Staff sign-in through the API (PROD-07): encrypted login, session cookie, roles and admin."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import base64
+import json
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from conftest import FakeAdapter, make_settings
-from salesagent.api.auth import EntraTokenVerifier
 from salesagent.config import Settings
 from salesagent.main import create_app
 
-TENANT_ID = "ff93c4a0-f87d-46ad-b4be-3ee05cefec6b"
-AUDIENCE = "api://salesagent-portal-api"
-ISSUER = f"https://login.microsoftonline.com/{TENANT_ID}/v2.0"
+ADMIN_PASSWORD = "first admin passphrase"
+NEW_PASSWORD = "a brand new passphrase"
+HEADER = {"X-Salesagent-Request": "1"}
 
 
-@pytest.fixture(scope="module")
-def rsa_keys() -> tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey]:
-    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    return private, private.public_key()
+def seal(challenge: dict[str, str], payload: dict[str, str]) -> str:
+    public = serialization.load_der_public_key(base64.b64decode(challenge["public_key"]))
+    assert isinstance(public, rsa.RSAPublicKey)
+    oaep = padding.OAEP(
+        mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None
+    )
+    sealed = public.encrypt(json.dumps({**payload, "nonce": challenge["nonce"]}).encode(), oaep)
+    return base64.b64encode(sealed).decode()
 
 
-def _mint(
-    private_key: rsa.RSAPrivateKey,
-    *,
-    roles: list[str] | None = None,
-    name: str = "Riya Sharma",
-    oid: str = "user-oid-1",
-    aud: str = AUDIENCE,
-    iss: str = ISSUER,
-    exp_offset_minutes: int = 30,
-) -> str:
-    now = datetime.now(UTC)
-    payload: dict[str, object] = {
-        "oid": oid,
-        "name": name,
-        "aud": aud,
-        "iss": iss,
-        "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=exp_offset_minutes)).timestamp()),
-    }
-    if roles is not None:
-        payload["roles"] = roles
-    return jwt.encode(payload, private_key, algorithm="RS256")
+def envelope(client: TestClient, payload: dict[str, str]) -> dict[str, str]:
+    challenge = client.get("/api/auth/challenge").json()
+    return {"nonce": challenge["nonce"], "ciphertext": seal(challenge, payload)}
 
 
-def test_non_local_env_requires_entra_settings(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="SALESAGENT_ENTRA_TENANT_ID"):
-        Settings(
-            _env_file=None,  # type: ignore[call-arg]
-            env="staging",
-            database_url=f"sqlite:///{tmp_path / 'a.db'}",
-        )
-    with pytest.raises(ValueError, match="SALESAGENT_ENTRA_AUDIENCE"):
-        Settings(
-            _env_file=None,  # type: ignore[call-arg]
-            env="production",
-            database_url=f"sqlite:///{tmp_path / 'b.db'}",
-            entra_tenant_id=TENANT_ID,
-        )
+def sign_in(client: TestClient, username: str, password: str) -> Any:
+    body = envelope(client, {"username": username, "password": password})
+    return client.post("/api/auth/login", json=body, headers=HEADER)
 
 
-def test_staging_mounts_staff_api_with_entra_jwt_and_hides_local_routes(
-    tmp_path: Path, rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey]
-) -> None:
-    private_key, public_key = rsa_keys
+def change_password(client: TestClient, current: str, new: str) -> Any:
+    body = envelope(client, {"current_password": current, "new_password": new})
+    return client.post("/api/auth/password", json=body, headers=HEADER)
+
+
+@pytest.fixture
+def staging(tmp_path: Path) -> Iterator[TestClient]:
     settings = make_settings(
         tmp_path,
         env="staging",
         simulator_enabled=False,
-        entra_tenant_id=TENANT_ID,
-        entra_audience=AUDIENCE,
+        bootstrap_admin_username="abhishek",
+        bootstrap_admin_password=SecretStr(ADMIN_PASSWORD),
     )
-    verifier = EntraTokenVerifier(TENANT_ID, AUDIENCE, static_public_key=public_key)
-    app = create_app(settings, adapters={"whatsapp": FakeAdapter()}, token_verifier=verifier)
+    app = create_app(settings, adapters={"whatsapp": FakeAdapter()})
+    # Session cookies are Secure outside ENV=local, so the client must use https.
+    with TestClient(app, base_url="https://testserver") as client:
+        yield client
 
-    with TestClient(app) as client:
-        # /local/* is never mounted outside ENV=local.
-        assert client.get("/local/me").status_code == 404
 
-        # X-Local-User is ignored; missing Bearer token is rejected with 401.
-        assert client.get("/api/staff/me", headers={"X-Local-User": "abhishek"}).status_code == 401
+def ready_admin(client: TestClient) -> None:
+    assert sign_in(client, "abhishek", ADMIN_PASSWORD).status_code == 200
+    assert change_password(client, ADMIN_PASSWORD, NEW_PASSWORD).status_code == 200
 
-        # Expired token is rejected with 401.
-        expired = _mint(private_key, roles=["Admin"], exp_offset_minutes=-5)
-        assert (
-            client.get("/api/staff/me", headers={"Authorization": f"Bearer {expired}"}).status_code
-            == 401
+
+def test_settings_no_longer_need_entra_and_bootstrap_needs_both_values(tmp_path: Path) -> None:
+    Settings(_env_file=None, env="production", database_url="sqlite://")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="BOOTSTRAP_ADMIN"):
+        Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            database_url=f"sqlite:///{tmp_path / 'a.db'}",
+            bootstrap_admin_username="abhishek",
         )
 
-        # Valid token with no recognized App Role is rejected with 403.
-        no_role = _mint(private_key, roles=[])
-        assert (
-            client.get("/api/staff/me", headers={"Authorization": f"Bearer {no_role}"}).status_code
-            == 403
-        )
 
-        # Sales role can access /me and /workday, but is denied Admin-only /switches.
-        sales_token = _mint(private_key, roles=["Sales"], name="Riya")
-        me_resp = client.get("/api/staff/me", headers={"Authorization": f"Bearer {sales_token}"})
-        assert me_resp.status_code == 200
-        assert me_resp.json() == {
-            "id": "user-oid-1",
-            "name": "Riya",
-            "role": "sales",
-            "auth_mode": "entra",
-        }
-        assert (
-            client.get(
-                "/api/staff/switches", headers={"Authorization": f"Bearer {sales_token}"}
-            ).status_code
-            == 403
-        )
+def test_staff_api_needs_a_session_and_ignores_local_and_entra_headers(
+    staging: TestClient,
+) -> None:
+    assert staging.get("/local/me").status_code == 404
+    for headers in ({"X-Local-User": "abhishek"}, {"Authorization": "Bearer abc.def.ghi"}, {}):
+        assert staging.get("/api/staff/me", headers=headers).status_code == 401
+    staging.cookies.set("salesagent_session", "forged-token")
+    assert staging.get("/api/staff/me").status_code == 401
 
-        # Admin role can access Admin endpoints without X-Local-Admin header.
-        admin_token = _mint(private_key, roles=["Admin"], name="Abhishek", oid="admin-oid")
-        assert (
-            client.get(
-                "/api/staff/switches", headers={"Authorization": f"Bearer {admin_token}"}
-            ).status_code
-            == 200
+
+def test_encrypted_sign_in_forced_password_change_and_sign_out(staging: TestClient) -> None:
+    body = envelope(staging, {"username": "abhishek", "password": ADMIN_PASSWORD})
+    assert set(body) == {"nonce", "ciphertext"} and ADMIN_PASSWORD not in json.dumps(body)
+    assert staging.post("/api/auth/login", json=body).status_code == 403  # no request header
+    response = sign_in(staging, "abhishek", ADMIN_PASSWORD)
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie and "secure" in cookie
+    assert response.json()["must_change_password"] is True
+
+    me = staging.get("/api/staff/me").json()
+    assert me["name"] == "Abhishek" and me["role"] == "admin" and me["auth_mode"] == "password"
+    assert staging.get("/api/staff/me/profile").status_code == 200
+    blocked = staging.get("/api/staff/switches")
+    assert blocked.status_code == 403 and blocked.json()["detail"] == "password_change_required"
+
+    assert change_password(staging, "not the password", NEW_PASSWORD).status_code == 400
+    assert change_password(staging, ADMIN_PASSWORD, "short").status_code == 400
+    assert change_password(staging, ADMIN_PASSWORD, NEW_PASSWORD).status_code == 200
+    assert staging.get("/api/staff/switches").status_code == 200
+    assert staging.post("/api/auth/logout").status_code == 403  # no request header
+    assert staging.post("/api/auth/logout", headers=HEADER).status_code == 204
+    assert staging.get("/api/staff/me").status_code == 401
+
+
+def test_failed_sign_ins_are_generic_and_requests_cannot_be_replayed(
+    staging: TestClient,
+) -> None:
+    body = envelope(staging, {"username": "abhishek", "password": ADMIN_PASSWORD})
+    assert staging.post("/api/auth/login", json=body, headers=HEADER).status_code == 200
+    replay = staging.post("/api/auth/login", json=body, headers=HEADER)
+    assert replay.status_code == 401
+    unknown = sign_in(staging, "nobody", ADMIN_PASSWORD)
+    wrong = sign_in(staging, "abhishek", "wrong password!!")
+    assert unknown.json() == wrong.json() == replay.json() == {
+        "detail": "Invalid username or password"
+    }
+    for _ in range(4):
+        sign_in(staging, "abhishek", "wrong password!!")
+    assert sign_in(staging, "abhishek", ADMIN_PASSWORD).status_code == 401  # locked
+
+
+def test_admin_manages_accounts_and_roles_limit_what_others_can_do(staging: TestClient) -> None:
+    ready_admin(staging)
+    created: dict[str, str] = {}
+    for username, name, role in (("satinder", "Satinder", "manager"), ("riya", "Riya", "sales")):
+        response = staging.post("/api/staff/accounts", json={
+            "username": username, "display_name": name, "full_name": f"{name} Kumar",
+            "role": role, "email": f"{username}@example.com",
+        }, headers=HEADER)  # fmt: skip
+        assert response.status_code == 201, response.text
+        created[username] = response.json()["temporary_password"]
+    accounts = {a["username"]: a for a in staging.get("/api/staff/accounts").json()}
+    assert "password_hash" not in json.dumps(accounts)
+    assert {u["name"] for u in staging.get("/api/staff/users").json()} == {
+        "Abhishek", "Satinder", "Riya"
+    }
+
+    with TestClient(staging.app, base_url="https://testserver") as riya:
+        assert sign_in(riya, "riya", created["riya"]).status_code == 200
+        assert change_password(riya, created["riya"], NEW_PASSWORD).status_code == 200
+        assert riya.get("/api/staff/accounts").status_code == 403
+        own = riya.put("/api/staff/me/profile", json={"phone": "+91 98765 43210"}, headers=HEADER)
+        assert own.status_code == 200 and own.json()["phone"] == "+91 98765 43210"
+        assert riya.put(
+            "/api/staff/me/profile", json={"role": "admin"}, headers=HEADER
+        ).status_code == 422
+
+        with TestClient(staging.app, base_url="https://testserver") as satinder:
+            assert sign_in(satinder, "satinder", created["satinder"]).status_code == 200
+            change_password(satinder, created["satinder"], NEW_PASSWORD)
+            admin_id = accounts["abhishek"]["id"]
+            riya_id = accounts["riya"]["id"]
+            assert satinder.post(
+                f"/api/staff/accounts/{admin_id}/reset-password", headers=HEADER
+            ).status_code == 403
+            reset = satinder.post(f"/api/staff/accounts/{riya_id}/reset-password", headers=HEADER)
+            assert reset.status_code == 200, reset.text
+            temporary = reset.json()["temporary_password"]
+            assert riya.get("/api/staff/me").status_code == 401  # reset ends her sessions
+            assert satinder.put(
+                f"/api/staff/accounts/{riya_id}", json={"active": False}, headers=HEADER
+            ).status_code == 403
+
+        assert sign_in(riya, "riya", temporary).status_code == 200
+        disable = staging.put(
+            f"/api/staff/accounts/{riya_id}", json={"active": False}, headers=HEADER
         )
+        assert disable.status_code == 200 and disable.json()["active"] is False
+        assert riya.get("/api/staff/me").status_code == 401
+        assert sign_in(riya, "riya", temporary).status_code == 401
+    assert {u["name"] for u in staging.get("/api/staff/users").json()} == {"Abhishek", "Satinder"}

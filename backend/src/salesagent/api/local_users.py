@@ -1,8 +1,8 @@
-"""Local stand-ins for staff accounts, chosen in the portal's "Viewing as" switcher.
+"""Stand-in users for the loopback ``/local`` automation harness (tests and scripts).
 
-This is impersonation for local development, not sign-in: anyone who can reach the loopback API can
-name any user. It exists so roles, scoping and audit names behave as they will once FND-SEC-1/2
-provide real identities. The ``/local`` API is mounted only when ENV=local.
+This is impersonation, not sign-in: anyone who can reach the loopback API can name any user in
+``X-Local-User``. It is mounted only when ENV=local and is never used by ``/api/staff/*``, which
+requires a signed-in staff account (PROD-07).
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ class LocalUser:
     id: str
     name: str
     role: Role
+    # The signed-in staff account; None for the loopback /local harness stand-ins.
+    account_id: int | None = None
 
     @property
     def scope(self) -> str | None:

@@ -52,7 +52,7 @@ def test_internal_agent_turn_runs_real_sales_flow_and_reflects_profile_edits(
         assert "3. Monsoon Hues Abstract Canvas Wall Art" in d1["reply"]
         assert d1["order_confirmed"] is False
 
-        # 2. Complete an order flow and verify it appears live in /api/staff/orders.
+        # 2. Complete an order flow and verify it appears live in /local/orders.
         r2 = client.post(
             "/internal/agent/turn", json={"session_id": session, "message": "I want 3"}
         )
@@ -72,7 +72,7 @@ def test_internal_agent_turn_runs_real_sales_flow_and_reflects_profile_edits(
         r5 = client.post("/internal/agent/turn", json={"session_id": session, "message": "YES"})
         assert r5.status_code == 200 and r5.json()["order_confirmed"] is True
 
-        orders = client.get("/api/staff/orders").json()
+        orders = client.get("/local/orders").json()
         assert len(orders) == 1
         assert orders[0]["customer_name"] == "Anita Rao"
 

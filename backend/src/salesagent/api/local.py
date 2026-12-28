@@ -1,10 +1,10 @@
-"""Read and admin endpoints for the local portal. Mounted only when ENV=local.
+"""Staff endpoints, mounted twice: ``/api/staff`` (every environment) and ``/local`` (ENV=local).
 
-There is no login yet (FND-SEC-1/2 come later). The portal names a stand-in user in
-``X-Local-User`` (see ``local_users``), which decides what the request may see and do. Every route
-refuses requests whose Host is not loopback (DNS rebinding) and every state-changing request must
-carry ``X-Local-Admin: 1``, which a web page on another origin cannot send without a CORS preflight
-this API never allows.
+``/api/staff/*`` requires a signed-in staff account (see ``auth``). ``/local/*`` is the loopback
+automation harness for tests and scripts: it names a stand-in user in ``X-Local-User`` (see
+``local_users``). Every ``/local`` route refuses requests whose Host is not loopback (DNS
+rebinding) and every state-changing request must carry ``X-Local-Admin: 1``, which a web page on
+another origin cannot send without a CORS preflight this API never allows.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from salesagent import (
     orders,
     outbox_queue,
     scheduler,
+    staff_accounts,
 )
 from salesagent.agent_runtime import cart_changed_by_staff
 from salesagent.api.auth import StaffUser, current_staff_user, require_roles
@@ -51,6 +52,7 @@ from salesagent.conversation_flow.reporting import Period, team_overview
 from salesagent.knowledge import BusinessProfile, ProfileConflict, ProfileError, profile_warnings
 from salesagent.llm_gateway import LlmError, LlmUnavailable
 from salesagent.persistence import DbConnection
+from salesagent.staff_accounts import Account
 
 AnyUser = Annotated[StaffUser, Depends(current_staff_user)]
 Manager = Annotated[StaffUser, Depends(require_roles("admin", "manager"))]
@@ -63,6 +65,7 @@ def local_only(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Use a loopback address")
     if request.method not in ("GET", "HEAD") and request.headers.get(ADMIN_HEADER) != "1":
         raise HTTPException(status_code=403, detail="Missing X-Local-Admin header")
+    request.state.local_harness = True
 
 
 _routes = APIRouter()
@@ -88,19 +91,31 @@ def _own_lead(conn: DbConnection, lead_id: int, user: StaffUser) -> None:
 
 
 @_routes.get("/me")
-def me(request: Request, user: AnyUser) -> dict[str, str]:
-    settings = _container(request).settings
+def me(request: Request, user: AnyUser) -> dict[str, Any]:
+    account: Account | None = getattr(request.state, "account", None)
+    if account is None:
+        return {"id": user.id, "name": user.name, "role": user.role, "auth_mode": "local"}
     return {
         "id": user.id,
         "name": user.name,
         "role": user.role,
-        "auth_mode": "local" if settings.env == "local" else "entra",
+        "auth_mode": "password",
+        "account_id": account.id,
+        "full_name": account.full_name,
+        "must_change_password": account.must_change_password,
     }
 
 
 @_routes.get("/users")
-def local_users(_: AnyUser) -> list[dict[str, str]]:
-    return [vars(u) for u in USERS]
+def local_users(request: Request, _: AnyUser) -> list[dict[str, str]]:
+    """Everyone a lead can be assigned to or a chat handed to."""
+    if getattr(request.state, "local_harness", False):
+        return [{"id": u.id, "name": u.name, "role": u.role} for u in USERS]
+    with _container(request).db.transaction() as conn:
+        accounts = staff_accounts.list_accounts(conn)
+    return [
+        {"id": a.username, "name": a.display_name, "role": a.role} for a in accounts if a.active
+    ]
 
 
 @_routes.get("/workday")

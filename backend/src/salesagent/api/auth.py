@@ -1,9 +1,14 @@
-"""Staff API authentication: Microsoft Entra ID JWTs in staging/production, local stand-ins in dev.
+"""Staff authentication: built-in accounts with a session cookie (PROD-07, Decision OQ-A02).
 
-In ``ENV=local``, requests delegate to ``local_users.current_user`` so existing loopback tooling
-and tests keep working. In ``staging`` and ``production``, ``X-Local-User`` is ignored and every
-request must carry a valid Entra ID ``Authorization: Bearer <token>`` with an App Role claim
-(``Admin``, ``Manager``, or ``Sales``).
+Every ``/api/staff/*`` request needs the ``salesagent_session`` cookie set by ``/api/auth/login``.
+State-changing requests must also send ``X-Salesagent-Request: 1``, which a cross-site form cannot
+send. While an account must change its temporary password, only ``me`` and ``me/profile`` (read)
+answer; everything else returns ``403 password_change_required``.
+
+The loopback ``/local`` harness (ENV=local only) keeps its ``X-Local-User`` stand-ins.
+
+``EntraTokenVerifier`` remains only to verify the Foundry agent's managed identity on
+``/internal/agent/*``; staff never sign in with Entra ID.
 """
 
 from __future__ import annotations
@@ -12,25 +17,102 @@ from collections.abc import Callable
 from typing import Any
 
 import jwt
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 
+from salesagent import staff_accounts
 from salesagent.api.local_users import LocalUser, Role
 from salesagent.api.local_users import current_user as local_current_user
-from salesagent.config import Settings
+from salesagent.container import Container
+from salesagent.staff_accounts import Account, sessions
 
 StaffUser = LocalUser
 
-_ROLE_PRIORITY: tuple[Role, ...] = ("admin", "manager", "sales")
-_ROLE_MAP: dict[str, Role] = {
-    "admin": "admin",
-    "manager": "manager",
-    "sales": "sales",
-    "salesperson": "sales",
-}
+SESSION_COOKIE = "salesagent_session"
+REQUEST_HEADER = "x-salesagent-request"
+PASSWORD_CHANGE_REQUIRED = "password_change_required"  # noqa: S105 - an error code
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Routes that answer while the account still has to replace its temporary password.
+_ALLOWED_BEFORE_CHANGE = frozenset({("GET", "/api/staff/me"), ("GET", "/api/staff/me/profile")})
+
+
+def _container(request: Request) -> Container:
+    container: Container = request.app.state.container
+    return container
+
+
+def require_request_header(request: Request) -> None:
+    if request.method not in _SAFE_METHODS and request.headers.get(REQUEST_HEADER) != "1":
+        raise HTTPException(status_code=403, detail="Missing X-Salesagent-Request header")
+
+
+def session_token(request: Request) -> str:
+    return request.cookies.get(SESSION_COOKIE, "")
+
+
+def set_session_cookie(response: Response, container: Container, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=int(container.session_policy.absolute.total_seconds()),
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=container.settings.env != "local",
+    )
+
+
+def clear_session_cookie(response: Response, container: Container) -> None:
+    response.delete_cookie(
+        SESSION_COOKIE,
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=container.settings.env != "local",
+    )
+
+
+def session_account(request: Request) -> Account:
+    """The signed-in account, without the must-change-password gate."""
+    container = _container(request)
+    now = container.clock()
+    account: Account | None = None
+    with container.db.transaction() as conn:
+        account_id = sessions.resolve(conn, session_token(request), now, container.session_policy)
+        if account_id is not None:
+            account = staff_accounts.get(conn, account_id)
+    if account is None or not account.active:
+        raise HTTPException(status_code=401, detail="Sign in to continue")
+    require_request_header(request)
+    request.state.account = account
+    return account
+
+
+def staff_user(account: Account) -> StaffUser:
+    return StaffUser(account.username, account.display_name, account.role, account.id)
+
+
+def current_staff_user(request: Request) -> StaffUser:
+    if getattr(request.state, "local_harness", False):
+        return local_current_user(request)
+    account = session_account(request)
+    if account.must_change_password and (
+        (request.method, request.url.path) not in _ALLOWED_BEFORE_CHANGE
+    ):
+        raise HTTPException(status_code=403, detail=PASSWORD_CHANGE_REQUIRED)
+    return staff_user(account)
+
+
+def require_roles(*roles: Role) -> Callable[[StaffUser], StaffUser]:
+    def check(user: StaffUser = Depends(current_staff_user)) -> StaffUser:  # noqa: B008
+        if user.role not in roles:
+            raise HTTPException(status_code=403, detail=f"Not available to the {user.role} role")
+        return user
+
+    return check
 
 
 class EntraTokenVerifier:
-    """Verifies Microsoft Entra ID v2.0 RS256 access tokens and maps App Roles to ``StaffUser``."""
+    """Verifies Microsoft Entra ID v2.0 RS256 access tokens (the Foundry agent's identity)."""
 
     def __init__(
         self,
@@ -81,33 +163,6 @@ class EntraTokenVerifier:
                 headers={"WWW-Authenticate": "Bearer"},
             ) from exc
 
-    def verify_staff(self, token: str) -> StaffUser:
-        claims = self.decode_claims(token)
-        raw_roles = claims.get("roles") or []
-        if isinstance(raw_roles, str):
-            raw_roles = [raw_roles]
-        mapped = {
-            _ROLE_MAP[r.strip().lower()]
-            for r in raw_roles
-            if isinstance(r, str) and r.strip().lower() in _ROLE_MAP
-        }
-        role = next((r for r in _ROLE_PRIORITY if r in mapped), None)
-        if role is None:
-            raise HTTPException(
-                status_code=403,
-                detail="Signed-in account has no Sales Agent App Role (Admin, Manager, or Sales)",
-            )
-        user_id = str(claims.get("oid") or claims.get("sub") or "").strip()
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Token missing subject/oid claim")
-        name = str(
-            claims.get("name")
-            or claims.get("preferred_username")
-            or claims.get("upn")
-            or user_id
-        ).strip()
-        return StaffUser(id=user_id, name=name, role=role)
-
 
 def extract_bearer_token(request: Request) -> str:
     header = request.headers.get("authorization") or ""
@@ -119,22 +174,3 @@ def extract_bearer_token(request: Request) -> str:
             headers={"WWW-Authenticate": "Bearer"},
         )
     return token.strip()
-
-
-def current_staff_user(request: Request) -> StaffUser:
-    settings: Settings = request.app.state.settings
-    if settings.env == "local":
-        return local_current_user(request)
-    verifier: EntraTokenVerifier | None = getattr(request.app.state, "token_verifier", None)
-    if verifier is None:
-        raise HTTPException(status_code=500, detail="Entra token verifier is not configured")
-    return verifier.verify_staff(extract_bearer_token(request))
-
-
-def require_roles(*roles: Role) -> Callable[[StaffUser], StaffUser]:
-    def check(user: StaffUser = Depends(current_staff_user)) -> StaffUser:  # noqa: B008
-        if user.role not in roles:
-            raise HTTPException(status_code=403, detail=f"Not available to the {user.role} role")
-        return user
-
-    return check
