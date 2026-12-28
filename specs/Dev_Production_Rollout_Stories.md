@@ -354,8 +354,8 @@ az bicep build --file ..\infra\dev\main.bicep
 
 | Step | Scope | Verification |
 |---|---|---|
-| **08a** | Owned-channel guard in `ingestion/capture.py` (capture and replay), settings, webhook response, audit; tests in `test_whatsapp_flow.py` / `test_replay.py`. | `pytest`, `mypy`, `ruff`, `lint-imports` |
-| **08b** | Webhook client-certificate verification (`X-Forwarded-Client-Cert` parsing, chain to Meta CA, CN, validity) behind `SALESAGENT_WEBHOOK_MTLS`; tests with a generated test CA. | same |
+| **08a** | Owned-channel guard in `ingestion/capture.py` (capture and replay), settings, webhook response, audit; tests in `test_whatsapp_flow.py` / `test_replay.py`. **Done:** `222b846`. | `pytest`, `mypy`, `ruff`, `lint-imports` |
+| **08b** | Webhook client-certificate verification (`X-Forwarded-Client-Cert` parsing, chain to Meta CA, CN, validity) behind `SALESAGENT_WEBHOOK_MTLS`; tests with a generated test CA. **Done:** `ingestion/client_cert.py` accepts URL-encoded or one-line PEM, walks leaf → intermediates (must be CA) → configured anchor with signature and validity checks (max depth 3); `ENV=production` refuses to start unless mTLS is `required`. | same |
 | **08c** | Azure `dev`: API ingress `clientCertificateMode: accept`; Meta CA and `SALESAGENT_WEBHOOK_MTLS=required` in `infra/dev/main.bicep`; owned number setting; rebuild, deploy; live check that an unsigned / certificate-less webhook call is rejected while `/health` and the portal still work; enable mTLS on the Meta webhook subscription when a real number is connected. | `az bicep build`, deployment, live `curl` checks |
 
 **Acceptance Criteria:**

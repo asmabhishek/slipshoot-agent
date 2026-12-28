@@ -8,6 +8,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from cryptography import x509
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -74,6 +75,12 @@ class Settings(BaseSettings):
     whatsapp_owned_phone_number_ids: list[str] = []
     # Optional: also require the WhatsApp Business Account id (entry[].id) to be one of these.
     whatsapp_owned_waba_ids: list[str] = []
+    # Mutual TLS on the WhatsApp webhook (FR-CAP-10). "required" checks the client certificate
+    # Azure Container Apps ingress forwards; "off" only for local development.
+    webhook_mtls: Literal["off", "required"] = "off"
+    # PEM of the CA that signs Meta's webhook client certificate (meta-outbound-api-ca-*.pem).
+    webhook_mtls_ca_pem: SecretStr | None = None
+    webhook_mtls_common_name: str = "client.webhooks.fbclientcerts.com"
 
     worker_enabled: bool = True
     worker_poll_seconds: float = 0.5
@@ -192,6 +199,21 @@ class Settings(BaseSettings):
             )
         if bool(self.entra_tenant_id.strip()) != bool(self.entra_audience.strip()):
             raise ValueError("Set both SALESAGENT_ENTRA_TENANT_ID and ..._AUDIENCE, or neither")
+        return self
+
+    @model_validator(mode="after")
+    def _check_webhook_mtls(self) -> Settings:
+        if self.env == "production" and self.webhook_mtls != "required":
+            raise ValueError("SALESAGENT_WEBHOOK_MTLS must be 'required' in production")
+        pem = self.webhook_mtls_ca_pem.get_secret_value() if self.webhook_mtls_ca_pem else ""
+        if self.webhook_mtls == "required":
+            try:
+                x509.load_pem_x509_certificates(pem.encode())
+            except ValueError as exc:
+                raise ValueError(
+                    "SALESAGENT_WEBHOOK_MTLS_CA_PEM must hold the CA certificate (PEM) when "
+                    "SALESAGENT_WEBHOOK_MTLS=required"
+                ) from exc
         return self
 
     @model_validator(mode="after")

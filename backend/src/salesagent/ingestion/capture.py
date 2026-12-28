@@ -67,7 +67,15 @@ class CaptureResult:
     # Authentic events addressed to a number the company does not own; never processed.
     unowned: int = 0
     # None when authentic and well-formed; otherwise why the request was quarantined.
-    rejected: Literal["invalid_signature", "malformed"] | None = None
+    rejected: (
+        Literal["invalid_client_certificate", "invalid_signature", "malformed"] | None
+    ) = None
+
+
+def reject_untrusted_sender(conn: DbConnection, body: bytes) -> CaptureResult:
+    """Quarantines a request whose sender failed mutual TLS (FR-CAP-10); the body is not kept."""
+    _quarantine(conn, "invalid_client_certificate", body, keep_payload=False)
+    return CaptureResult(rejected="invalid_client_certificate")
 
 
 def verify_signature(secret: str, body: bytes, header: str | None) -> bool:

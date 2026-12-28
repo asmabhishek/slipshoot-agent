@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import hmac
 import logging
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 
+from salesagent.config import Settings
 from salesagent.container import Container
-from salesagent.ingestion import CaptureResult, OwnedChannels, capture_whatsapp
+from salesagent.ingestion import (
+    CaptureResult,
+    OwnedChannels,
+    UntrustedClientCertificate,
+    capture_whatsapp,
+    load_policy,
+    reject_untrusted_sender,
+    verify_forwarded_client_cert,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks/whatsapp", tags=["webhooks"])
@@ -53,14 +63,22 @@ async def receive(request: Request) -> dict[str, int]:
         raise HTTPException(status_code=413, detail="Payload too large")
     signature = request.headers.get("x-hub-signature-256")
     owned = OwnedChannels.from_settings(container.settings)
+    sender_error = _untrusted_sender(container.settings, request)
 
     def capture() -> CaptureResult:
         with container.db.transaction() as conn:
+            if sender_error:
+                return reject_untrusted_sender(conn, body)
             return capture_whatsapp(conn, body, signature, secret.get_secret_value(), owned)
 
     result = await run_in_threadpool(capture)
     if result.rejected:
-        logger.warning("webhook rejected reason=%s size=%d", result.rejected, len(body))
+        logger.warning(
+            "webhook rejected reason=%s detail=%s size=%d",
+            result.rejected,
+            sender_error or "-",
+            len(body),
+        )
     else:
         logger.info(
             "webhook captured accepted=%d duplicates=%d", result.accepted, result.duplicates
@@ -68,8 +86,26 @@ async def receive(request: Request) -> dict[str, int]:
     if result.unowned:
         # Answered 200 so Meta does not retry; the changes were dropped and audited.
         logger.warning("webhook ignored unowned_channel changes=%d", result.unowned)
+    if result.rejected == "invalid_client_certificate":
+        raise HTTPException(status_code=403, detail="Client certificate required")
     if result.rejected == "invalid_signature":
         raise HTTPException(status_code=401, detail="Invalid signature")
     if result.rejected == "malformed":
         raise HTTPException(status_code=400, detail="Malformed event")
     return {"accepted": result.accepted, "duplicates": result.duplicates}
+
+
+def _untrusted_sender(settings: Settings, request: Request) -> str | None:
+    """Why the mutual-TLS sender check failed (FR-CAP-10), or None when it passed or is off."""
+    if settings.webhook_mtls == "off" or settings.webhook_mtls_ca_pem is None:
+        return None
+    policy = load_policy(
+        settings.webhook_mtls_ca_pem.get_secret_value(), settings.webhook_mtls_common_name
+    )
+    try:
+        verify_forwarded_client_cert(
+            request.headers.get("x-forwarded-client-cert"), policy, datetime.now(UTC)
+        )
+    except UntrustedClientCertificate as exc:
+        return str(exc)
+    return None

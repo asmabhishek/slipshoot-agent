@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from conftest import FakeAdapter, make_settings
+from conftest import ROOT_CA_PEM, FakeAdapter, make_settings
 from salesagent.config import Settings
 from salesagent.main import create_app
 
@@ -69,7 +69,13 @@ def ready_admin(client: TestClient) -> None:
 
 
 def test_settings_no_longer_need_entra_and_bootstrap_needs_both_values(tmp_path: Path) -> None:
-    Settings(_env_file=None, env="production", database_url="sqlite://")  # type: ignore[call-arg]
+    Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        env="production",
+        database_url="sqlite://",
+        webhook_mtls="required",
+        webhook_mtls_ca_pem=ROOT_CA_PEM,
+    )
     with pytest.raises(ValueError, match="BOOTSTRAP_ADMIN"):
         Settings(
             _env_file=None,  # type: ignore[call-arg]
