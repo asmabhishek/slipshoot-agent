@@ -1,4 +1,4 @@
-# Production-Ready `dev` Rollout — Story Stepper (`PROD-01` to `PROD-07`)
+# Production-Ready `dev` Rollout — Story Stepper (`PROD-01` to `PROD-08`)
 
 > **Purpose:** Single authoritative stepper to take the AI Sales Agent (`slipshoot-agent`) from a Hello-World Foundry template + local-only SQLite/impersonation setup to a production-ready `dev` environment in Azure (`rg-salesagent-dev`, `southindia`) running **all three components together** with zero split-brain:
 > 1. **Microsoft Foundry Hosted Agent** (`sales-agent`, `POST /invocations`)
@@ -27,6 +27,7 @@
 | `[x]` | **PROD-05** | Production Dockerfiles & Bicep Infrastructure (`rg-salesagent-dev`) | `PROD-04` | committed |
 | `[ ]` | **PROD-06** | Unified CI/CD Pipelines & Live End-to-End Verification | `PROD-05` | — |
 | `[x]` | **PROD-07** | Built-in Staff Accounts: Encrypted Username/Password Login & Profiles (replaces Entra staff sign-in) | `PROD-05` | `c02ac18`…07e |
+| `[ ]` | **PROD-08** | Trusted WhatsApp Channel: Owned-Number Allowlist & Webhook mTLS | `PROD-07` | — |
 
 ---
 
@@ -328,3 +329,37 @@ npm run build
 npm test
 az bicep build --file ..\infra\dev\main.bicep
 ```
+
+---
+
+## PROD-08 — Trusted WhatsApp Channel: Owned-Number Allowlist & Webhook mTLS
+
+**Goal:** The agent processes and answers only conversations on the company's own WhatsApp Business number, and only requests that come from Meta reach the webhook. Implements FR-CAP-9 and FR-CAP-10. **[Decision 2026-12-28, business owner]**
+
+**Dependencies:** `PROD-07`.
+
+**Threat addressed:** The webhook verified only the payload signature (`X-Hub-Signature-256`, the Meta app secret). Any WhatsApp Business Account subscribed to the same Meta app, or anyone holding a leaked app secret, could make the agent create leads and reply. TLS already encrypts the connection; this story adds **who may send** (mTLS) and **which channel is ours** (allowlist).
+
+**Decisions:**
+
+| Topic | Decision |
+|---|---|
+| Owned channel | `SALESAGENT_WHATSAPP_OWNED_PHONE_NUMBER_IDS` (list). When empty it defaults to the sender number the agent replies from (`SALESAGENT_SIMULATOR_PHONE_NUMBER_ID`), so the agent only reads the chat it answers from. Optional `SALESAGENT_WHATSAPP_OWNED_WABA_IDS` also pins the WhatsApp Business Account (`entry[].id`). |
+| Unowned events | Dropped per change: never stored as `raw_event`, never enqueued, never answered. One `quarantine` record `unowned_channel` (hash and size only, no body, since it belongs to another business) and an `audit_event` `webhook.unowned_channel` naming the phone number id. The webhook still answers `200` so Meta does not retry or disable the subscription. Replaying a quarantined event applies the same guard. |
+| mTLS enforcement | One API container app. Azure Container Apps ingress `clientCertificateMode: accept` (the portal and Foundry callers do not present certificates) forwards the client certificate in `X-Forwarded-Client-Cert`; the webhook route verifies it. A separate `require`-mode webhook app was considered and not chosen. |
+| Certificate check | `SALESAGENT_WEBHOOK_MTLS=required` (staging/production, Azure `dev`) or `off` (local, default). The leaf certificate must be currently valid, signed by the configured Meta CA (`SALESAGENT_WEBHOOK_MTLS_CA_PEM`, Meta's published outbound API CA) and have common name `client.webhooks.fbclientcerts.com`. Failure → `403`, quarantined `invalid_client_certificate` (no body). The payload signature is still required. |
+| Ingress spoofing | Only Azure ingress sets `X-Forwarded-Client-Cert`; the app is reachable only through ingress, and ingress replaces any client-supplied value. |
+
+**Implementation steps:**
+
+| Step | Scope | Verification |
+|---|---|---|
+| **08a** | Owned-channel guard in `ingestion/capture.py` (capture and replay), settings, webhook response, audit; tests in `test_whatsapp_flow.py` / `test_replay.py`. | `pytest`, `mypy`, `ruff`, `lint-imports` |
+| **08b** | Webhook client-certificate verification (`X-Forwarded-Client-Cert` parsing, chain to Meta CA, CN, validity) behind `SALESAGENT_WEBHOOK_MTLS`; tests with a generated test CA. | same |
+| **08c** | Azure `dev`: API ingress `clientCertificateMode: accept`; Meta CA and `SALESAGENT_WEBHOOK_MTLS=required` in `infra/dev/main.bicep`; owned number setting; rebuild, deploy; live check that an unsigned / certificate-less webhook call is rejected while `/health` and the portal still work; enable mTLS on the Meta webhook subscription when a real number is connected. | `az bicep build`, deployment, live `curl` checks |
+
+**Acceptance Criteria:**
+- A correctly signed event for a phone number id not on the allowlist creates no lead, no job and no reply; it is quarantined `unowned_channel` and audited; the webhook returns `200`.
+- Owned-number events behave exactly as before (simulator conversation unchanged).
+- With `SALESAGENT_WEBHOOK_MTLS=required`, a request without a certificate, with a self-signed or wrongly named certificate, or with an expired certificate returns `403` before the body is processed.
+- Portal, staff API, `/health` and `/internal/agent/*` keep working with ingress `accept` mode.

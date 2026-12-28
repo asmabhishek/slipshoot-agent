@@ -124,6 +124,8 @@ Sales staff work with one **lead status** per lead. It is a working view over th
 | FR-CAP-6 | A missed call MUST create a callback lead, not a completed conversation. | P1 |
 | FR-CAP-7 | Existing-database import MUST map identifiers and ownership, apply suppression lists, and be reviewed on a sample before any reactivation outreach. An imported record is not a new marketing enquiry. | P2 |
 | FR-CAP-8 | Failed, malformed or unauthenticated inbound events MUST be quarantined with a reason and be replayable. | P0 |
+| FR-CAP-9 | Inbound channel events MUST be processed only for channels the company owns: for WhatsApp, the business phone number id (and, when configured, the WhatsApp Business Account id) of each change MUST be on the company allowlist. Events for any other number MUST NOT create leads, be enqueued or be answered; they are quarantined as `unowned_channel` without storing the body, and audited. The agent replies only from the company's own number. **[Decision 2026-12-28]** | P0 |
+| FR-CAP-10 | Outside local development, the WhatsApp webhook MUST authenticate the sender with mutual TLS in addition to the payload signature: the client certificate must chain to the configured Meta CA and carry the Meta webhook common name; requests without a valid certificate are rejected and quarantined. **[Decision 2026-12-28]** | P0 |
 
 ### 5.2 Identity resolution and de-duplication
 
@@ -598,3 +600,4 @@ n8n: notifications, integration glue, non-critical scheduled processes
 | 2026-12-22 | Resolved customer identity matching: exact identifiers between distinct records are candidates for staff review, not automatic merges; same-channel messages continue their existing conversation and active lead, while pending candidates share no cross-channel context. | OQ-B22 | 4, 5.2, 5.5, 13, 14, 18 |
 | 2026-12-22 | Defaulted lead-status edge cases: tab/filter placement, authority for Confirmed status, and new-lead behavior after an opted-out customer writes again without lifting suppression. | OQ-B20 | 4, 4.2, 5.2, 5.15, 12, 14, 18 |
 | 2026-12-28 | Staff identity: built-in staff accounts replace an external identity provider for staff sign-in (new FR-ADM-6, FR-ADM-7); browser-encrypted credentials, scrypt hashes, session cookies; MFA deferred with an accepted risk for `dev` (OQ-A19 raised). | OQ-A02 | 5.14, 6 (NFR-7), 8.5, 9.1, 13, 14, 18 |
+| 2026-12-28 | Inbound channel trust: events are processed only for company-owned WhatsApp numbers (new FR-CAP-9) and the webhook requires Meta's mutual-TLS client certificate outside local development (new FR-CAP-10). | — | 5.1, 18 |

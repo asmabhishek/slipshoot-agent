@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     simulator_access_token: SecretStr | None = None
     simulator_base_url: str = "http://127.0.0.1:4174"
     simulator_phone_number_id: str = "100000000000002"
+    # The company's own WhatsApp numbers (FR-CAP-9); events for any other number are dropped.
+    # Empty means just the number the agent replies from (simulator_phone_number_id).
+    whatsapp_owned_phone_number_ids: list[str] = []
+    # Optional: also require the WhatsApp Business Account id (entry[].id) to be one of these.
+    whatsapp_owned_waba_ids: list[str] = []
 
     worker_enabled: bool = True
     worker_poll_seconds: float = 0.5

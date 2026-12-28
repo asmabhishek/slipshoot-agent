@@ -73,6 +73,43 @@ def test_malformed_authentic_payload_is_quarantined(harness: Harness) -> None:
         assert conn.execute("SELECT COUNT(*) AS n FROM quarantine").fetchone()["n"] == 1
 
 
+def test_events_for_a_number_the_company_does_not_own_are_never_answered(
+    harness: Harness,
+) -> None:
+    foreign = harness.message("Hi, send me prices")
+    foreign["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "999000"
+    owned = harness.message("Hi")
+    foreign["entry"].append(owned["entry"][0])
+
+    response = harness.signed_post(foreign)
+    assert response.status_code == 200
+    assert response.json() == {"accepted": 1, "duplicates": 0}
+    harness.worker.drain()
+    assert len(harness.adapter.sent) == 1
+    with harness.client.app.state.container.db.transaction() as conn:  # type: ignore[attr-defined]
+        assert conn.execute("SELECT COUNT(*) AS n FROM raw_event").fetchone()["n"] == 1
+        row = conn.execute("SELECT reason, payload FROM quarantine").fetchone()
+        audited = conn.execute(
+            "SELECT action, subject FROM audit_event WHERE action LIKE 'webhook.%'"
+        ).fetchall()
+    assert (row["reason"], row["payload"]) == ("unowned_channel", None)
+    assert [tuple(a) for a in audited] == [("webhook.unowned_channel", "phone_number_id:999000")]
+
+
+def test_owned_business_account_id_is_enforced_when_configured(tmp_path: Path) -> None:
+    adapter = FakeAdapter()
+    app = create_app(
+        make_settings(tmp_path, whatsapp_owned_waba_ids=["waba-ours"]),
+        adapters={"whatsapp": adapter},
+    )
+    with TestClient(app, base_url=LOCAL) as client:
+        harness = Harness(client, adapter)
+        assert harness.signed_post(harness.message("Hi")).json()["accepted"] == 0
+        payload = harness.message("Hi")
+        payload["entry"][0]["id"] = "waba-ours"
+        assert harness.signed_post(payload).json()["accepted"] == 1
+
+
 def test_webhook_verification_handshake(harness: Harness) -> None:
     url = "/webhooks/whatsapp"
     ok = harness.client.get(

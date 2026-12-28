@@ -553,7 +553,12 @@ def quarantine(request: Request, user: Admin) -> list[dict[str, Any]]:
 def replay_quarantine(quarantine_id: int, request: Request, user: Admin) -> dict[str, int]:
     try:
         with _container(request).db.transaction() as conn:
-            result = ingestion.replay_quarantined(conn, quarantine_id, user.name)
+            result = ingestion.replay_quarantined(
+                conn,
+                quarantine_id,
+                user.name,
+                ingestion.OwnedChannels.from_settings(_container(request).settings),
+            )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

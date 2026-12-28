@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 
 from salesagent.container import Container
-from salesagent.ingestion import CaptureResult, capture_whatsapp
+from salesagent.ingestion import CaptureResult, OwnedChannels, capture_whatsapp
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks/whatsapp", tags=["webhooks"])
@@ -52,10 +52,11 @@ async def receive(request: Request) -> dict[str, int]:
     if len(body) > MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="Payload too large")
     signature = request.headers.get("x-hub-signature-256")
+    owned = OwnedChannels.from_settings(container.settings)
 
     def capture() -> CaptureResult:
         with container.db.transaction() as conn:
-            return capture_whatsapp(conn, body, signature, secret.get_secret_value())
+            return capture_whatsapp(conn, body, signature, secret.get_secret_value(), owned)
 
     result = await run_in_threadpool(capture)
     if result.rejected:
@@ -64,6 +65,9 @@ async def receive(request: Request) -> dict[str, int]:
         logger.info(
             "webhook captured accepted=%d duplicates=%d", result.accepted, result.duplicates
         )
+    if result.unowned:
+        # Answered 200 so Meta does not retry; the changes were dropped and audited.
+        logger.warning("webhook ignored unowned_channel changes=%d", result.unowned)
     if result.rejected == "invalid_signature":
         raise HTTPException(status_code=401, detail="Invalid signature")
     if result.rejected == "malformed":
