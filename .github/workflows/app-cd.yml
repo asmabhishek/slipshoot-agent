@@ -1,0 +1,150 @@
+name: App CI/CD (dev)
+
+# Checks the backend, portal and simulator, then builds the API and portal images in ACR with an
+# immutable commit tag and deploys infra/dev/main.bicep to rg-salesagent-dev.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "portal/**"
+      - "simulator/**"
+      - "infra/**"
+      - ".github/workflows/app-cd.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "portal/**"
+      - "simulator/**"
+      - "infra/**"
+      - ".github/workflows/app-cd.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: app-cd-dev
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: rg-salesagent-dev
+  ACR_NAME: acrsalesagentdevvbg5hc
+  API_APP: ca-salesagent-api
+  PORTAL_APP: ca-salesagent-portal
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev,azure]"
+      - name: Tests
+        run: python -m pytest --tb=short
+      - name: Types
+        run: python -m mypy
+      - name: Lint
+        run: ruff check src tests
+      - name: Module layers
+        run: lint-imports
+
+  portal:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: portal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  simulator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: simulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: simulator/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  deploy:
+    needs: [backend, portal, simulator]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login with OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID || '97f5865f-02fc-4349-b23f-eb9c8af19edb' }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID || 'ff93c4a0-f87d-46ad-b4be-3ee05cefec6b' }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID || 'd2f70c63-ca3d-42f5-8ef0-1db50314bf94' }}
+
+      - name: Build images in ACR
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_SHA::7}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          az acr build -r "$ACR_NAME" -t "salesagent-api:$tag" -t "salesagent-api:dev" backend --no-logs -o none
+          az acr build -r "$ACR_NAME" -t "salesagent-portal:$tag" -t "salesagent-portal:dev" portal --no-logs -o none
+
+      - name: Deploy infrastructure and images
+        run: |
+          set -euo pipefail
+          registry="$ACR_NAME.azurecr.io"
+          az deployment group create -g "$RESOURCE_GROUP" -n "app-cd-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --template-file infra/dev/main.bicep \
+            --parameters useCustomImages=true location=southindia postgresLocation=centralus \
+              apiImage="$registry/salesagent-api:$TAG" portalImage="$registry/salesagent-portal:$TAG" \
+            --query properties.provisioningState -o tsv
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          api="https://$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP" --query properties.configuration.ingress.fqdn -o tsv)"
+          portal="https://$(az containerapp show -g "$RESOURCE_GROUP" -n "$PORTAL_APP" --query properties.configuration.ingress.fqdn -o tsv)"
+          status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+
+          # Wait for the new API revision (built from this commit) to serve /health.
+          for i in $(seq 1 30); do
+            image=$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP" --query "properties.template.containers[0].image" -o tsv)
+            if [[ "$image" == *":$TAG" && "$(status "$api/health")" == "200" ]]; then break; fi
+            sleep 10
+          done
+
+          check() {
+            local name=$1 expected=$2 actual=$3
+            echo "$name: $actual (expected $expected)"
+            [[ "$actual" == "$expected" ]] || { echo "::error::$name returned $actual, expected $expected"; exit 1; }
+          }
+          check "API health" 200 "$(status "$api/health")"
+          check "Staff API without a session" 401 "$(status "$api/api/staff/me")"
+          check "Webhook without Meta's client certificate" 403 "$(status -X POST -H 'Content-Type: application/json' -d '{}' "$api/webhooks/whatsapp")"
+          check "Portal" 200 "$(status "$portal/")"
+          check "Portal proxy without a session" 401 "$(status "$portal/api/backend/me")"

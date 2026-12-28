@@ -234,6 +234,8 @@ curl -fsS https://<ca-salesagent-api-fqdn>/healthz
 
 **Azure / GitHub Checkpoint:** Grant `AcrPush` on `acr-salesagent-dev` to `id-github-oidc-sales-agent` and confirm GitHub Actions runs green on `main`.
 
+**Progress (2026-12-28):** `.github/workflows/app-cd.yml` runs backend, portal and simulator checks on PRs and pushes, and on `main` builds both images in ACR with the commit tag, deploys `infra/dev/main.bicep` and smoke-tests `/health`, `401` without a session, `403` on the webhook without Meta's client certificate, and the portal. `id-github-oidc-sales-agent` holds Contributor and AcrPush, plus **Role Based Access Control Administrator** on `rg-salesagent-dev`, which a condition limits to assigning AcrPull, AcrPush, Key Vault Secrets User and Foundry User (the roles in `main.bicep`). The Foundry agent still deploys through `hosted-agent-cd.yml`; the live E2E test below is still to do.
+
 **Target Files:**
 - `.github/workflows/ci.yml` (PR + `main` checks: backend `pytest`/`mypy`/`ruff`/`lint-imports`, portal `typecheck`/`build`, simulator `build`/`test`)
 - `.github/workflows/hosted-agent-cd.yml` (or unified `.github/workflows/deploy-dev.yml` deploying `infra` → `ca-salesagent-api` & `ca-salesagent-portal` → Foundry `sales-agent`, with `/healthz` + `azd ai agent invoke -p invocations` smoke tests asserting a real Griha Sajja Decor reply)
