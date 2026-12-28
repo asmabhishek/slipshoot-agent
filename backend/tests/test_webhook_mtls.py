@@ -94,6 +94,21 @@ def test_production_refuses_to_start_without_webhook_mtls(tmp_path: Path) -> Non
         make_settings(tmp_path, env="production", simulator_enabled=False)
 
 
+def test_webhook_is_guarded_by_mtls_when_only_meta_inbound_is_configured(tmp_path: Path) -> None:
+    settings = make_settings(
+        tmp_path,
+        simulator_enabled=False,
+        outbound_enabled=False,
+        webhook_mtls="required",
+        webhook_mtls_ca_pem=cert_pem(ROOT[0]),
+    )
+    with TestClient(create_app(settings, adapters={}), base_url=LOCAL) as client:
+        harness = Harness(client, FakeAdapter())
+        leaf, _ = make_cert(META_CN, INTERMEDIATE, ca=False)
+        assert _post(harness, None) == 403
+        assert _post(harness, _xfcc(leaf, INTERMEDIATE[0])) == 200
+
+
 def test_header_with_unencoded_pem_on_one_line_is_read() -> None:
     leaf, _ = make_cert(META_CN, INTERMEDIATE, ca=False)
     flat = lambda *certs: cert_pem(*certs).replace("\n", " ")  # noqa: E731

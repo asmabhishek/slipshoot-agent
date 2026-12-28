@@ -219,7 +219,8 @@ def create_app(
             settings.entra_issuer,
         )
     app.include_router(health.router)
-    if settings.simulator_enabled:
+    # Inbound capture is live wherever a webhook secret exists, even before outbound is set up.
+    if settings.simulator_enabled or settings.simulator_webhook_secret is not None:
         app.include_router(webhooks.router)
     app.include_router(internal_agent.router)
     app.include_router(staff_auth.auth_router)

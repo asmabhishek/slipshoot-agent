@@ -37,6 +37,15 @@ param bootstrapAdminUsername string = 'admin'
 @description('Key Vault secret holding the bootstrap admin\'s temporary password (changed at first sign-in).')
 param bootstrapAdminPasswordSecretName string = 'staff-bootstrap-admin-password'
 
+@description('Key Vault secret holding the Meta app secret that signs WhatsApp webhooks (scripts/setup-whatsapp-dev.ps1).')
+param whatsappAppSecretName string = 'whatsapp-app-secret'
+
+@description('Key Vault secret holding the WhatsApp webhook verify token.')
+param whatsappVerifyTokenName string = 'whatsapp-verify-token'
+
+@description('Company-owned WhatsApp phone number ids (JSON array). Empty means the configured sender number only (FR-CAP-9).')
+param whatsappOwnedPhoneNumberIds string = '[]'
+
 @description('Comma-separated Entra Managed Identity OIDs allowed to call /internal/agent/turn (JSON array).')
 param internalAgentAllowedPrincipalIds string = '["ae26da7a-0762-4bca-911b-b07523af0c25"]'
 
@@ -60,6 +69,10 @@ var apiAppName = 'ca-salesagent-api'
 var portalAppName = 'ca-salesagent-portal'
 var loginPrivateKeySecretRef = 'login-private-key'
 var bootstrapAdminPasswordSecretRef = 'bootstrap-admin-password'
+var whatsappAppSecretRef = 'whatsapp-app-secret'
+var whatsappVerifyTokenRef = 'whatsapp-verify-token'
+// Meta's public CA for webhook client certificates (FR-CAP-10), from Meta's mTLS documentation.
+var metaWebhookCaPem = loadTextContent('certs/meta-outbound-api-ca-2025-12.pem')
 
 // Built-in Azure RBAC role definition IDs
 var roleAcrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
@@ -240,6 +253,9 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: useCustomImages ? 8000 : 80
         transport: 'auto'
         allowInsecure: false
+        // Forwards a presented client certificate in X-Forwarded-Client-Cert; the webhook route
+        // requires Meta's (FR-CAP-10). 'require' would block the portal and the Foundry agent.
+        clientCertificateMode: 'accept'
       }
       registries: [
         {
@@ -247,7 +263,7 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
           identity: apiIdentity.id
         }
       ]
-      // Staff sign-in secrets come from Key Vault through the API identity (PROD-07).
+      // Staff sign-in and WhatsApp webhook secrets come from Key Vault through the API identity.
       secrets: [
         {
           name: loginPrivateKeySecretRef
@@ -257,6 +273,16 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
         {
           name: bootstrapAdminPasswordSecretRef
           keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${bootstrapAdminPasswordSecretName}'
+          identity: apiIdentity.id
+        }
+        {
+          name: whatsappAppSecretRef
+          keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${whatsappAppSecretName}'
+          identity: apiIdentity.id
+        }
+        {
+          name: whatsappVerifyTokenRef
+          keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${whatsappVerifyTokenName}'
           identity: apiIdentity.id
         }
       ]
@@ -286,6 +312,12 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'SALESAGENT_LOGIN_PRIVATE_KEY', secretRef: loginPrivateKeySecretRef }
             { name: 'SALESAGENT_BOOTSTRAP_ADMIN_USERNAME', value: bootstrapAdminUsername }
             { name: 'SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD', secretRef: bootstrapAdminPasswordSecretRef }
+            // Meta WhatsApp webhook: payload signature, verify token, owned numbers and mTLS.
+            { name: 'SALESAGENT_SIMULATOR_WEBHOOK_SECRET', secretRef: whatsappAppSecretRef }
+            { name: 'SALESAGENT_SIMULATOR_VERIFY_TOKEN', secretRef: whatsappVerifyTokenRef }
+            { name: 'SALESAGENT_WHATSAPP_OWNED_PHONE_NUMBER_IDS', value: whatsappOwnedPhoneNumberIds }
+            { name: 'SALESAGENT_WEBHOOK_MTLS', value: 'required' }
+            { name: 'SALESAGENT_WEBHOOK_MTLS_CA_PEM', value: metaWebhookCaPem }
           ]
           probes: useCustomImages ? [
             {

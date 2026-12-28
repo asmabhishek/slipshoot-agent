@@ -27,7 +27,7 @@
 | `[x]` | **PROD-05** | Production Dockerfiles & Bicep Infrastructure (`rg-salesagent-dev`) | `PROD-04` | committed |
 | `[ ]` | **PROD-06** | Unified CI/CD Pipelines & Live End-to-End Verification | `PROD-05` | — |
 | `[x]` | **PROD-07** | Built-in Staff Accounts: Encrypted Username/Password Login & Profiles (replaces Entra staff sign-in) | `PROD-05` | `c02ac18`…07e |
-| `[ ]` | **PROD-08** | Trusted WhatsApp Channel: Owned-Number Allowlist & Webhook mTLS | `PROD-07` | — |
+| `[x]` | **PROD-08** | Trusted WhatsApp Channel: Owned-Number Allowlist & Webhook mTLS | `PROD-07` | — |
 
 ---
 
@@ -355,8 +355,8 @@ az bicep build --file ..\infra\dev\main.bicep
 | Step | Scope | Verification |
 |---|---|---|
 | **08a** | Owned-channel guard in `ingestion/capture.py` (capture and replay), settings, webhook response, audit; tests in `test_whatsapp_flow.py` / `test_replay.py`. **Done:** `222b846`. | `pytest`, `mypy`, `ruff`, `lint-imports` |
-| **08b** | Webhook client-certificate verification (`X-Forwarded-Client-Cert` parsing, chain to Meta CA, CN, validity) behind `SALESAGENT_WEBHOOK_MTLS`; tests with a generated test CA. **Done:** `ingestion/client_cert.py` accepts URL-encoded or one-line PEM, walks leaf → intermediates (must be CA) → configured anchor with signature and validity checks (max depth 3); `ENV=production` refuses to start unless mTLS is `required`. | same |
-| **08c** | Azure `dev`: API ingress `clientCertificateMode: accept`; Meta CA and `SALESAGENT_WEBHOOK_MTLS=required` in `infra/dev/main.bicep`; owned number setting; rebuild, deploy; live check that an unsigned / certificate-less webhook call is rejected while `/health` and the portal still work; enable mTLS on the Meta webhook subscription when a real number is connected. | `az bicep build`, deployment, live `curl` checks |
+| **08b** | Webhook client-certificate verification (`X-Forwarded-Client-Cert` parsing, chain to Meta CA, CN, validity) behind `SALESAGENT_WEBHOOK_MTLS`; tests with a generated test CA. **Done:** `344c30e`. `ingestion/client_cert.py` accepts URL-encoded or one-line PEM, walks leaf → intermediates (must be CA) → configured anchor with signature and validity checks (max depth 3); `ENV=production` refuses to start unless mTLS is `required`. | same |
+| **08c** | Azure `dev`: API ingress `clientCertificateMode: accept`; Meta CA and `SALESAGENT_WEBHOOK_MTLS=required` in `infra/dev/main.bicep`; owned number setting; rebuild, deploy; live check that an unsigned / certificate-less webhook call is rejected while `/health` and the portal still work; enable mTLS on the Meta webhook subscription when a real number is connected. **Done:** Meta CA `Meta Outbound API CA 2025-12` (valid to 2030-12-14) is versioned in `infra/dev/certs/` and loaded by bicep; `scripts/setup-whatsapp-dev.ps1` creates Key Vault placeholders `whatsapp-app-secret` / `whatsapp-verify-token` (replace with `-SetAppSecret` / `-SetVerifyToken` when the Meta app is connected). The webhook router now mounts whenever a webhook secret is configured, not only with the simulator. Live: POST without or with a forged certificate → `403`, wrong verify token → `403`, `/health` → `200`. **Pending (real number):** set the real Meta secrets and enable mTLS on the WABA webhook subscription. | `az bicep build`, deployment, live `curl` checks |
 
 **Acceptance Criteria:**
 - A correctly signed event for a phone number id not on the allowlist creates no lead, no job and no reply; it is quarantined `unowned_channel` and audited; the webhook returns `200`.
