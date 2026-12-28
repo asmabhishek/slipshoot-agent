@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api, type Presence, type Role } from "../lib/api";
 import { ROLE_LABEL, useUser } from "../lib/user";
+import { WorkingHours } from "./working-hours";
 
 const EVERYONE: Role[] = ["admin", "manager", "sales"];
 const NAV: { href: string; label: string; roles: Role[]; icon: string }[] = [
@@ -15,6 +16,8 @@ const NAV: { href: string; label: string; roles: Role[]; icon: string }[] = [
   { href: "/leads/review", label: "Identity review", roles: ["admin", "manager"], icon: "M9 11l3 3 8-8M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10" },
   { href: "/operations", label: "Operations", roles: ["admin"], icon: "M3 12h4l3-8 4 16 3-8h4" },
   { href: "/profile", label: "Business profile", roles: ["admin"], icon: "M4 9l1-5h14l1 5M4 9v11h16V9M4 9h16M10 20v-6h4v6" },
+  { href: "/users", label: "Users", roles: ["admin", "manager"], icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-1a6 6 0 0 1 12 0v1M19 8v6M16 11h6" },
+  { href: "/account", label: "My profile", roles: EVERYONE, icon: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z" },
 ];
 
 function toggleTheme() {
@@ -35,7 +38,6 @@ function Icon({ path }: { path: string }) {
   );
 }
 
-const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const clock = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-IN", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
 
@@ -87,24 +89,7 @@ function PresenceControl() {
                 </button>
               ))}
           </div>
-          <fieldset>
-            <legend>Working hours ({me.timezone})</legend>
-            <div className="row">
-              {DAYS.map((d) => (
-                <label key={d} className="day">
-                  <input type="checkbox" checked={me.days.includes(d)} onChange={(e) => void save({
-                    hours: { days: e.target.checked ? [...me.days, d] : me.days.filter((x) => x !== d), start: me.start, end: me.end },
-                  })} />{d.charAt(0).toUpperCase() + d.slice(1)}
-                </label>
-              ))}
-            </div>
-            <div className="row">
-              <label>From <input type="time" defaultValue={me.start}
-                onBlur={(e) => { if (e.target.value && e.target.value !== me.start) void save({ hours: { days: me.days, start: e.target.value, end: me.end } }); }} /></label>
-              <label>To <input type="time" defaultValue={me.end}
-                onBlur={(e) => { if (e.target.value && e.target.value !== me.end) void save({ hours: { days: me.days, start: me.start, end: e.target.value } }); }} /></label>
-            </div>
-          </fieldset>
+          <WorkingHours me={me} save={(body) => void save(body)} />
           {error && <p className="notice error">{error}</p>}
         </div>
       )}
@@ -112,8 +97,29 @@ function PresenceControl() {
   );
 }
 
+/** Who is signed in, with My profile and Sign out. */
+function UserMenu() {
+  const { user, signOut } = useUser();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="presence-wrap">
+      <button className="viewing user-chip" aria-expanded={open} aria-controls="user-menu" onClick={() => setOpen(!open)}>
+        <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>
+        <span className="user-chip-name">{user.name} · {ROLE_LABEL[user.role]}</span>
+      </button>
+      {open && (
+        <div id="user-menu" className="presence-menu user-menu">
+          <p style={{ margin: 0 }}><b>{user.full_name || user.name}</b><br /><span className="muted">{user.id}</span></p>
+          <Link href="/account" onClick={() => setOpen(false)}>My profile</Link>
+          <button className="secondary" onClick={() => void signOut()}>Sign out</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Shell({ children }: { children: React.ReactNode }) {
-  const { user, users, canSwitch, switchTo } = useUser();
+  const { user } = useUser();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -150,7 +156,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
-        {canSwitch && <p className="sidebar-note">Local preview. Switching user is not real sign-in.</p>}
       </aside>
       {open && <div className="scrim" onClick={() => setOpen(false)} />}
 
@@ -163,20 +168,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {pathname === "/" && user.role === "sales" && <span className="mobile-page-title">My Day</span>}
           <span className="topbar-space" />
           <PresenceControl key={user.id} />
-          {canSwitch ? (
-            <label className="viewing">
-              <span className="viewing-label">Viewing as</span>
-              <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>
-              <select value={user.id} onChange={(e) => switchTo(e.target.value)}>
-                {users.map((u) => <option key={u.id} value={u.id}>{u.name} · {ROLE_LABEL[u.role]}</option>)}
-              </select>
-            </label>
-          ) : (
-            <div className="viewing" aria-label="Signed-in user">
-              <span className={`avatar ${user.role}`} aria-hidden="true">{user.name[0]}</span>
-              <span>{user.name} · {ROLE_LABEL[user.role]}</span>
-            </div>
-          )}
+          <UserMenu />
           <button className="icon-button" aria-label="Switch between light and dark" onClick={toggleTheme}>
             <span className="theme-moon"><Icon path="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></span>
             <span className="theme-sun"><Icon path="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5m-2 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z" /></span>

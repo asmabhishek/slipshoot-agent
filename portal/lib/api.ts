@@ -154,23 +154,29 @@ export class ApiError extends Error {
   }
 }
 
-let currentUser: string | null = null;
+let onSignedOut: (() => void) | null = null;
 
-/** The stand-in user every later call is made as. */
-export function setApiUser(id: string) {
-  currentUser = id;
+/** Called when the backend says the session is gone (expired, revoked or signed out elsewhere). */
+export function setSignedOutHandler(handler: (() => void) | null) {
+  onSignedOut = handler;
 }
 
-/** Calls the backend through the portal's own origin. State changes carry the admin header. */
-export async function api<T>(path: string, init: { method?: "POST" | "PUT"; body?: unknown } = {}): Promise<T> {
+/**
+ * Calls the backend through the portal's own origin. The session cookie travels automatically;
+ * the X-Salesagent-Request header proves the call came from this page (not a forged form post).
+ */
+export async function api<T>(
+  path: string,
+  init: { method?: "POST" | "PUT"; body?: unknown; quiet401?: boolean } = {},
+): Promise<T> {
   const method = init.method ?? "GET";
   const response = await fetch(`/api/backend/${path}`, {
     method,
     cache: "no-store",
+    credentials: "same-origin",
     headers: {
       ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
-      ...(currentUser === null ? {} : { "X-Local-User": currentUser }),
-      ...(method === "GET" ? {} : { "X-Local-Admin": "1" }),
+      "X-Salesagent-Request": "1",
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
@@ -179,10 +185,88 @@ export async function api<T>(path: string, init: { method?: "POST" | "PUT"; body
     const errors: string[] = Array.isArray(problem?.detail?.errors) ? problem.detail.errors : [];
     const detail = typeof problem?.detail === "string" ? problem.detail
       : errors.length > 0 ? `${errors.length} problem(s) to fix` : JSON.stringify(problem?.detail);
+    if (response.status === 401 && !init.quiet401) onSignedOut?.();
     throw new ApiError(detail ?? `HTTP ${response.status}`, response.status, errors);
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
+
+type Challenge = { nonce: string; public_key: string; algorithm: string; expires_at: string };
+
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/**
+ * Seals secrets for the backend: fetches a one-time challenge, then encrypts
+ * `{...values, nonce}` with the server's RSA-OAEP (SHA-256) public key. Readable
+ * usernames and passwords never leave the browser.
+ */
+export async function sealed(values: Record<string, string>): Promise<{ nonce: string; ciphertext: string }> {
+  if (!globalThis.crypto?.subtle) {
+    throw new ApiError("This browser cannot encrypt the sign-in. Open the portal over https (or 127.0.0.1).", 0);
+  }
+  const challenge = await api<Challenge>("auth/challenge", { quiet401: true });
+  const key = await crypto.subtle.importKey(
+    "spki", base64ToBytes(challenge.public_key), { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"],
+  );
+  const plain = new TextEncoder().encode(JSON.stringify({ ...values, nonce: challenge.nonce }));
+  const cipher = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, key, plain);
+  return { nonce: challenge.nonce, ciphertext: bytesToBase64(new Uint8Array(cipher)) };
+}
+
+export type Me = StaffUser & {
+  auth_mode: "password" | "local";
+  account_id: number;
+  full_name: string;
+  must_change_password: boolean;
+};
+
+export function signIn(username: string, password: string): Promise<Me> {
+  return sealed({ username, password }).then((body) => api<Me>("auth/login", { method: "POST", body, quiet401: true }));
+}
+
+export function changePassword(currentPassword: string, newPassword: string): Promise<Me> {
+  return sealed({ current_password: currentPassword, new_password: newPassword })
+    .then((body) => api<Me>("auth/password", { method: "POST", body }));
+}
+
+export function signOut(): Promise<void> {
+  return api<void>("auth/logout", { method: "POST", quiet401: true });
+}
+
+/** A staff account as the backend shows it (never the password). */
+export type Account = {
+  id: number;
+  username: string;
+  role: Role;
+  active: boolean;
+  must_change_password: boolean;
+  full_name: string;
+  display_name: string;
+  email: string;
+  phone: string;
+  designation: string;
+  timezone: string;
+  language: "en" | "hi";
+  photo: string;
+  created_at: string;
+  updated_at: string;
+  last_login_at: string | null;
+  password_changed_at: string;
+  locked: boolean;
+  version: number;
+};
 
 export async function loadSnapshot(includeCancelledFollowups = false): Promise<Snapshot> {
   const [conversations, orders, queue, dead, quarantine, switches, audit, followups] = await Promise.all([
@@ -316,7 +400,8 @@ export type LeadDetail = Lead & {
 };
 
 export type Role = "admin" | "manager" | "sales";
-export type LocalUser = { id: string; name: string; role: Role };
+/** id is the username; name is the fixed staff handle used for assignments and routing. */
+export type StaffUser = { id: string; name: string; role: Role };
 
 /** Why a person should act on a lead now. */
 export type Need = {

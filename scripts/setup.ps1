@@ -26,6 +26,17 @@ foreach ($key in 'SALESAGENT_SIMULATOR_WEBHOOK_SECRET', 'SALESAGENT_SIMULATOR_VE
     }
 }
 [System.IO.File]::WriteAllLines((Join-Path (Get-Location) '.env'), $lines)
+# Local sign-in (PROD-07): create a first admin with a random temporary password, changed at first sign-in.
+if (($lines -match '^SALESAGENT_ENV=local\s*$') -and ($lines -match '^SALESAGENT_BOOTSTRAP_ADMIN_USERNAME=\s*$') -and ($lines -match '^SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD=\s*$')) {
+    $alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'.ToCharArray()
+    $bytes = New-Object byte[] 18
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $password = -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
+    $lines = $lines -replace '^SALESAGENT_BOOTSTRAP_ADMIN_USERNAME=\s*$', 'SALESAGENT_BOOTSTRAP_ADMIN_USERNAME=localadmin'
+    $lines = $lines -replace '^SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD=\s*$', "SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD=$password"
+    [System.IO.File]::WriteAllLines((Join-Path (Get-Location) '.env'), $lines)
+    Write-Host "Local portal sign-in: username 'localadmin', temporary password in backend\.env (SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD). You choose a new one at first sign-in." -ForegroundColor Cyan
+}
 if ($lines -match '^SALESAGENT_OUTBOUND_ENABLED=false') {
     Write-Host 'Note: SALESAGENT_OUTBOUND_ENABLED=false, so the agent will not reply. Set it to true for local simulator use.' -ForegroundColor Yellow
 }

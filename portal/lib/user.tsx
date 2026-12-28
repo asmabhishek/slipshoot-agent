@@ -1,17 +1,19 @@
 "use client";
 
 import { createContext, Fragment, useCallback, useContext, useEffect, useState } from "react";
-import { api, setApiUser, type LocalUser, type Role } from "./api";
+import { api, ApiError, setSignedOutHandler, signOut as endSession, type Me, type Role, type StaffUser } from "./api";
+import { PasswordForm, SignInForm } from "./auth-forms";
 
-const STORAGE_KEY = "salesagent.user";
 export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Salesperson" };
 
-type MeResponse = LocalUser & { auth_mode: "local" | "entra" };
 type UserState = {
-  user: LocalUser;
-  users: LocalUser[];
-  canSwitch: boolean;
-  switchTo: (id: string) => void;
+  /** The signed-in person; `name` is their staff handle used for assignments. */
+  user: Me;
+  /** Active staff, for assignment pickers. */
+  users: StaffUser[];
+  /** Re-reads the signed-in person, e.g. after they edit their profile. */
+  refresh: () => Promise<void>;
+  signOut: () => Promise<void>;
 };
 const UserContext = createContext<UserState | null>(null);
 
@@ -21,77 +23,83 @@ export function useUser(): UserState {
   return state;
 }
 
-function remembered(): string | null {
-  try {
-    return localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
+type Status = { kind: "loading" } | { kind: "signed-out"; note?: string } | { kind: "error"; message: string } | { kind: "in"; me: Me };
 
-/** Resolves the signed-in user (Entra ID in Azure, or local stand-in switcher when ENV=local). */
+/** Requires a signed-in staff account for every page (PROD-07). */
 export function UserProvider({ children }: { children: React.ReactNode }) {
-  const [users, setUsers] = useState<LocalUser[]>([]);
-  const [user, setUser] = useState<LocalUser | null>(null);
-  const [canSwitch, setCanSwitch] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const choose = useCallback((next: LocalUser) => {
-    setApiUser(next.id); // before the pages below render and start loading
-    try {
-      localStorage.setItem(STORAGE_KEY, next.id);
-    } catch {
-      // Private browsing: the choice lasts until the page is closed.
-    }
-    setUser(next);
-  }, []);
+  const [status, setStatus] = useState<Status>({ kind: "loading" });
+  const [users, setUsers] = useState<StaffUser[]>([]);
 
   const load = useCallback(async () => {
     try {
-      const me = await api<MeResponse>("me");
-      if (me.auth_mode === "entra") {
-        setCanSwitch(false);
-        setUsers([me]);
-        setUser({ id: me.id, name: me.name, role: me.role });
-        setError(null);
-        return;
-      }
-      const list = await api<LocalUser[]>("users");
-      const first = list.find((u) => u.id === remembered()) ?? list[0];
-      setCanSwitch(true);
-      setUsers(list);
-      setError(null);
-      if (first) choose(first);
+      setStatus({ kind: "in", me: await api<Me>("me", { quiet401: true }) });
     } catch (reason) {
-      setError((reason as Error).message);
+      if (reason instanceof ApiError && reason.status === 401) setStatus({ kind: "signed-out" });
+      else setStatus({ kind: "error", message: (reason as Error).message });
     }
-  }, [choose]);
+  }, []);
 
   useEffect(() => {
-    if (user) return;
-    void load();
-    const timer = setInterval(() => void load(), 3000); // the backend may still be starting
-    return () => clearInterval(timer);
-  }, [user, load]);
+    setSignedOutHandler(() => setStatus({ kind: "signed-out", note: "Your session ended. Please sign in again." }));
+    return () => setSignedOutHandler(null);
+  }, []);
 
-  if (!user) {
+  useEffect(() => {
+    if (status.kind === "loading") void load();
+    if (status.kind !== "error") return;
+    const timer = setTimeout(() => void load(), 3000); // the backend may still be starting
+    return () => clearTimeout(timer);
+  }, [status.kind, load]);
+
+  const ready = status.kind === "in" && !status.me.must_change_password;
+  const accountId = status.kind === "in" ? status.me.account_id : null;
+  useEffect(() => {
+    if (!ready) return;
+    api<StaffUser[]>("users").then(setUsers).catch(() => setUsers([]));
+  }, [ready, accountId]);
+
+  const signOut = useCallback(async () => {
+    await endSession().catch(() => undefined);
+    setUsers([]);
+    setStatus({ kind: "signed-out" });
+  }, []);
+
+  if (status.kind === "loading") {
+    return <main className="boot"><p role="status" className="muted">Loading...</p></main>;
+  }
+  if (status.kind === "error") {
     return (
       <main className="boot">
-        <p role="status" className={error ? "notice error" : "muted"}>
-          {error ? `Cannot reach the backend (${error}). Start scripts\\run.ps1; this page keeps trying.` : "Loading..."}
+        <p role="status" className="notice error">
+          Cannot reach the backend ({status.message}). Start scripts\run.ps1; this page keeps trying.
         </p>
       </main>
     );
   }
-  const switchTo = (id: string) => {
-    if (!canSwitch) return;
-    const next = users.find((u) => u.id === id);
-    if (next) choose(next);
-  };
+  if (status.kind === "signed-out") {
+    return (
+      <>
+        {status.note && <p className="notice warn auth-note" role="status">{status.note}</p>}
+        <SignInForm onSignedIn={(me) => setStatus({ kind: "in", me })} />
+      </>
+    );
+  }
+  const me = status.me;
+  if (me.must_change_password) {
+    return (
+      <main className="auth-page">
+        <section className="card auth-card" aria-labelledby="first-password">
+          <h1 id="first-password">Welcome, {me.full_name || me.name}</h1>
+          <PasswordForm forced onChanged={(next) => setStatus({ kind: "in", me: next })} />
+          <button className="link" onClick={() => void signOut()}>Sign out</button>
+        </section>
+      </main>
+    );
+  }
   return (
-    <UserContext value={{ user, users, canSwitch, switchTo }}>
-      {/* A new key drops everything the previous user had loaded. */}
-      <Fragment key={user.id}>{children}</Fragment>
+    <UserContext value={{ user: me, users, refresh: load, signOut }}>
+      {/* A new key drops everything the previous person had loaded. */}
+      <Fragment key={me.account_id}>{children}</Fragment>
     </UserContext>
   );
 }

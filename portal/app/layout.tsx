@@ -9,8 +9,8 @@ const figures = Space_Grotesk({ subsets: ["latin"], variable: "--font-figures" }
 const hindi = Noto_Sans_Devanagari({ subsets: ["devanagari"], variable: "--font-hindi", preload: false });
 
 export const metadata: Metadata = {
-  title: "Sales Agent portal (local)",
-  description: "The sales team's working day, leads and system health. Local development only.",
+  title: "Slipshoot Sales portal",
+  description: "The sales team's working day, leads and system health.",
 };
 
 // Runs before the first paint, so a saved or system dark theme does not flash white.
