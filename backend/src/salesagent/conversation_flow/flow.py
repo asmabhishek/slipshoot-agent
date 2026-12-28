@@ -366,7 +366,8 @@ class ConversationFlow:
                     audit.record(
                         conn, "customer", "conversation.request", f"conversation:{conversation_id}"
                     )
-                    has_roster = bool(self._handover.sales_staff or self._handover.managers)
+                    team = ownership.roster(conn, self._handover)
+                    has_roster = bool(team.sales or team.managers)
                     if has_roster:
                         target, role = ownership.route_handover(
                             conn, head["lead_id"], self._handover, moment
@@ -440,13 +441,11 @@ class ConversationFlow:
                     _status_events(reply, understanding.intent if understanding else None),
                     moment,
                 )
+                team = ownership.roster(conn, self._handover)
                 allow_reminders = (
                     own.owner == "agent"
                     and not routed_staff
-                    and not (
-                        reply.wants_person
-                        and not (self._handover.sales_staff or self._handover.managers)
-                    )
+                    and not (reply.wants_person and not (team.sales or team.managers))
                 )
                 plan_followups(
                     conn,

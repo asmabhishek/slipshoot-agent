@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from salesagent import handover_tasks
+from salesagent import handover_tasks, staff_accounts
 from salesagent.llm_gateway import Speaker
 from salesagent.persistence import DbConnection
 
@@ -46,8 +46,17 @@ class HandoverConfig:
     idle: timedelta = timedelta(minutes=15)
     timezone: str = "Asia/Kolkata"
     # Automatic handover routing tiers: available sales staff first, then managers, else agent.
+    # Used only until the first staff account exists; afterwards the active accounts decide.
     sales_staff: tuple[str, ...] = ()
     managers: tuple[str, ...] = ()
+
+
+def roster(conn: DbConnection, config: HandoverConfig) -> staff_accounts.Roster:
+    """Who handover routing may choose: the active Sales and Manager accounts (FR-AGT-4c)."""
+    accounts = staff_accounts.roster(conn)
+    if accounts is not None:
+        return accounts
+    return staff_accounts.Roster(sales=config.sales_staff, managers=config.managers)
 
 
 def _pick_available(
@@ -95,10 +104,11 @@ def route_handover(
     """
     row = conn.execute("SELECT assigned_to FROM lead WHERE id = ?", (lead_id,)).fetchone()
     assigned = str(row["assigned_to"]) if row and row["assigned_to"] else None
-    sales = _pick_available(conn, config.sales_staff, config.timezone, now, preferred=assigned)
+    team = roster(conn, config)
+    sales = _pick_available(conn, team.sales, config.timezone, now, preferred=assigned)
     if sales:
         return sales, "sales"
-    manager = _pick_available(conn, config.managers, config.timezone, now)
+    manager = _pick_available(conn, team.managers, config.timezone, now)
     if manager:
         return manager, "manager"
     return None, None
@@ -111,9 +121,10 @@ def escalate_to_manager(
     now: datetime,
 ) -> str | None:
     """When a salesperson is unavailable or idle, escalate to an available manager if one exists."""
-    if current_staff not in config.sales_staff:
+    team = roster(conn, config)
+    if current_staff not in team.sales:
         return None
-    return _pick_available(conn, config.managers, config.timezone, now)
+    return _pick_available(conn, team.managers, config.timezone, now)
 
 
 @dataclass(frozen=True)

@@ -25,6 +25,7 @@ from salesagent import (
     orders,
     outbox_queue,
     scheduler,
+    staff_accounts,
 )
 from salesagent.adapters.whatsapp import WhatsAppAdapter
 from salesagent.agent_runtime import AgentRuntime
@@ -60,6 +61,7 @@ MODULES = [
     ModuleSchema("lead_core", lead_core.SCHEMA, tuple(lead_core.MIGRATIONS)),
     ModuleSchema("orders", orders.SCHEMA, tuple(orders.MIGRATIONS)),
     ModuleSchema("contact_policy", contact_policy.SCHEMA),
+    ModuleSchema("staff_accounts", staff_accounts.SCHEMA),
     ModuleSchema("handover_tasks", handover_tasks.SCHEMA, tuple(handover_tasks.MIGRATIONS)),
     ModuleSchema("agent_runtime", agent_runtime.SCHEMA),
     ModuleSchema(

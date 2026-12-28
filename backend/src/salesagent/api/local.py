@@ -44,6 +44,7 @@ from salesagent.conversation_flow import (
     list_conversations,
     list_leads,
     ownership_status,
+    staff_roster,
     workday,
 )
 from salesagent.conversation_flow.reporting import Period, team_overview
@@ -126,7 +127,8 @@ def overview(request: Request, user: Manager, period: Period = "7d") -> dict[str
     container = _container(request)
     now = container.clock().astimezone(ZoneInfo(container.settings.default_timezone))
     with container.db.transaction() as conn:
-        report = team_overview(conn, now, period, [u.name for u in USERS if u.role == "sales"])
+        sales = staff_roster(conn, container.flow.handover).sales
+        report = team_overview(conn, now, period, list(sales))
     if user.role == "admin":
         jobs = outbox_queue.count_by_status(container.db)
         state = switches(request, user)

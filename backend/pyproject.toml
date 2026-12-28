@@ -16,6 +16,7 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "psycopg_pool>=3.2",
     "PyJWT[crypto]>=2.9",
+    "cryptography>=42",
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
@@ -70,7 +71,7 @@ layers = [
     "salesagent.dispatcher",
     "salesagent.adapters",
     "salesagent.agent_runtime | salesagent.handover_tasks | salesagent.contact_policy",
-    "salesagent.lead_core | salesagent.knowledge | salesagent.llm_gateway | salesagent.orders",
+    "salesagent.lead_core | salesagent.knowledge | salesagent.llm_gateway | salesagent.orders | salesagent.staff_accounts",
     "salesagent.ingestion | salesagent.scheduler",
     "salesagent.outbox_queue",
     "salesagent.audit | salesagent.observability",
@@ -94,6 +95,7 @@ source_modules = [
     "salesagent.knowledge",
     "salesagent.llm_gateway",
     "salesagent.orders",
+    "salesagent.staff_accounts",
     "salesagent.ingestion",
     "salesagent.scheduler",
     "salesagent.outbox_queue",

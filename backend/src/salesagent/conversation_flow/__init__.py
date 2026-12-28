@@ -22,6 +22,7 @@ from salesagent.conversation_flow.leads import (
     list_leads,
 )
 from salesagent.conversation_flow.ownership import HandoverConfig
+from salesagent.conversation_flow.ownership import roster as staff_roster
 from salesagent.conversation_flow.ownership import status as ownership_status
 from salesagent.conversation_flow.workday import workday
 
@@ -42,5 +43,6 @@ __all__ = [
     "list_conversations",
     "list_leads",
     "ownership_status",
+    "staff_roster",
     "workday",
 ]

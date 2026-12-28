@@ -1,4 +1,4 @@
-# Production-Ready `dev` Rollout — Story Stepper (`PROD-01` to `PROD-06`)
+# Production-Ready `dev` Rollout — Story Stepper (`PROD-01` to `PROD-07`)
 
 > **Purpose:** Single authoritative stepper to take the AI Sales Agent (`slipshoot-agent`) from a Hello-World Foundry template + local-only SQLite/impersonation setup to a production-ready `dev` environment in Azure (`rg-salesagent-dev`, `southindia`) running **all three components together** with zero split-brain:
 > 1. **Microsoft Foundry Hosted Agent** (`sales-agent`, `POST /invocations`)
@@ -26,6 +26,7 @@
 | `[x]` | **PROD-04** | Internal Agent Turn API & Foundry Invocations Bridge | `PROD-03` | `c6f8420` |
 | `[x]` | **PROD-05** | Production Dockerfiles & Bicep Infrastructure (`rg-salesagent-dev`) | `PROD-04` | committed |
 | `[ ]` | **PROD-06** | Unified CI/CD Pipelines & Live End-to-End Verification | `PROD-05` | — |
+| `[ ]` | **PROD-07** | Built-in Staff Accounts: Encrypted Username/Password Login & Profiles (replaces Entra staff sign-in) | `PROD-05` | — |
 
 ---
 
@@ -128,11 +129,13 @@ Set-Location backend
 
 ## PROD-03 — Entra ID Auth, `/api/staff/*` Router & Portal Auth Wiring
 
+> **Superseded for staff sign-in by [PROD-07](#prod-07--built-in-staff-accounts-encrypted-usernamepassword-login--profiles) [Decision OQ-A02, 2026-12-28].** The `/api/staff/*` router and role checks remain; Entra ID JWT validation remains only for the Foundry agent's `/internal/agent/*` calls.
+
 **Goal:** Replace local-only `X-Local-User` impersonation in non-local environments with real Microsoft Entra ID JWT validation + App Roles (`Admin`, `Manager`, `Sales`), and wire the Next.js Sales UI ([portal/](../portal)) to authenticate staff cleanly.
 
 **Dependencies:** `PROD-02`.
 
-**Azure / Entra Checkpoint:** Create Entra ID App Registration (`salesagent-portal-api`) with App Roles `Admin`, `Manager`, `Sales`, and assign staff users.
+**Azure / Entra Checkpoint:** Create Entra ID App Registration (`salesagent-portal-api`) with App Roles `Admin`, `Manager`, `Sales`, and assign staff users. Automated by `scripts/setup-entra-dev.ps1` (idempotent: identifier URI `api://salesagent-portal-api`, self-pre-authorized `user_impersonation` scope, v2 access tokens whose `aud` is the client ID, role assignments, and the Easy Auth client secret stored in Key Vault as `portal-auth-client-secret`).
 
 **Target Files:**
 - `backend/pyproject.toml` (add `PyJWT[crypto]` if not already present)
@@ -211,7 +214,7 @@ Set-Location backend
 - `az bicep build --file infra/dev/main.bicep` succeeds with zero errors/warnings.
 - Both container images build cleanly (`az acr build` or `docker build`).
 - `ca-salesagent-api` starts cleanly (`minReplicas: 1`), connects to PostgreSQL via Managed Identity, responds `200` on `/healthz`, and calls `gpt-5.4-mini` via Managed Identity (no API keys).
-- `ca-salesagent-portal` serves the Sales UI over HTTPS with Entra ID sign-in enabled.
+- `ca-salesagent-portal` serves the Sales UI over HTTPS with staff sign-in (originally Entra ID Easy Auth; replaced by built-in staff accounts in PROD-07).
 
 **Verification Gate:**
 ```powershell
@@ -239,10 +242,89 @@ curl -fsS https://<ca-salesagent-api-fqdn>/healthz
 - PR `ci.yml` passes all backend, portal, and simulator checks.
 - Push to `main` deploys API, Portal, and Foundry Hosted Agent via OIDC with zero manual steps.
 - **Live E2E Test:**
-  1. Sign into `ca-salesagent-portal` with Entra ID and update a greeting/setting on **Business Profile**.
+  1. Sign into `ca-salesagent-portal` with a built-in staff account (PROD-07) and update a greeting/setting on **Business Profile**.
   2. Invoke `sales-agent` in Foundry Playground (or `azd ai agent invoke -p invocations`) with `"Hi"` and verify the reply reflects the updated Business Profile + Griha Sajja Decor numbered catalogue.
   3. Complete an order flow (`I want 3` → name → valid address/PIN → `YES`) and verify the confirmed order and lead appear live in the Sales UI.
 
 **Verification Gate:**
 - Green GitHub Actions run on `main` for both `ci.yml` and `deploy-dev.yml` / `hosted-agent-cd.yml`.
 - Passing live E2E check above.
+
+---
+
+## PROD-07 — Built-in Staff Accounts: Encrypted Username/Password Login & Profiles
+
+**Goal:** Replace Microsoft Entra ID staff sign-in (PROD-03 Easy Auth + JWT) with the application's own staff accounts: username and password login in every environment, a full staff profile, and admin-managed accounts. The browser never sends the username or password in readable form; only ciphertext reaches the login API. **[Decision OQ-A02, 2026-12-28]**
+
+**Dependencies:** `PROD-05`.
+
+**Decisions (business owner, 2026-12-28):**
+
+| Topic | Decision |
+|---|---|
+| Credential transport | HTTPS **plus** credentials encrypted in the browser with a one-time server public key (RSA-OAEP-256, WebCrypto) bound to a single-use, short-lived server nonce (replay-proof). |
+| Password storage | Salted **scrypt** hash (Python standard library, no new dependency); plaintext passwords are never stored, logged or returned. |
+| Session | Opaque random token in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` outside `ENV=local`); only its SHA-256 is stored; server-side revocation; idle and absolute timeouts. |
+| Account creation | **Admin creates** accounts. The server generates a temporary password shown **once** to the admin; the user must change it at first sign-in. The first admin is bootstrapped from `SALESAGENT_BOOTSTRAP_ADMIN_USERNAME` / `SALESAGENT_BOOTSTRAP_ADMIN_PASSWORD` (Key Vault in Azure) only when no account exists. |
+| Forgotten password | **Admin** resets any account; a **Manager** resets Sales accounts. Reset issues a new one-time temporary password and revokes the user's sessions. No email. |
+| Profile | Full name, display name, email, phone, role, active flag, timezone, preferred language (`en`/`hi`), photo, designation; working hours are the existing presence schedule (`/me/presence`). |
+| Where login applies | **Everywhere**, including `ENV=local`. The portal's "Viewing as" impersonation switcher is removed. The simulator's sales pane signs in with a staff account. |
+| Entra ID | Removed for **staff** sign-in (Easy Auth, app registration `Sales Agent Portal (dev)`, Blob token store, `portal-auth-client-secret`). Kept **only** for the Foundry agent's managed-identity calls to `/internal/agent/*`. |
+| MFA | **Deferred** (accepted risk, see OQ-A19): password-only in `dev`; TOTP MFA for Admin and Manager before production. |
+
+> **Honest scope of "encrypted credentials":** TLS already encrypts the connection. The extra browser-side encryption is defense in depth: the readable username/password never appear in the request body, the portal proxy, server/proxy logs or browser network tooling, and a captured request cannot be replayed. It does not protect against malicious script running inside the portal page (mitigated by the portal's own code-only content and React escaping).
+
+**Design:**
+
+- **New backend module `staff_accounts`** (layer with `lead_core | knowledge | llm_gateway | orders`; depends only on `audit`, `persistence`, `config`):
+  - Tables (baseline schema of a new module): `staff_account` (id, username unique lower-case, password hash, role `admin|manager|sales`, active, must-change-password, failed attempts, locked-until, profile fields, timestamps, version), `staff_session` (token hash, account, created, last seen, expires, revoked), `login_challenge` (nonce, expires, used).
+  - `display_name` is the **staff handle** used by lead assignment, chat ownership, presence and handover routing. It is unique and fixed after creation in this story (renaming would orphan assignments; raise a follow-up if renames are needed).
+  - Handover routing (`Salesperson -> Manager -> Agent`, FR-AGT-4c) and the team overview read the **active** Sales and Manager accounts from the database at the time of routing instead of the hard-coded local roster.
+- **Login protocol:**
+  1. `GET /api/auth/challenge` → `{nonce, public_key (SPKI, base64), expires_at}`; nonce stored server-side, valid 2 minutes, single use.
+  2. Browser encrypts `{"username", "password", "nonce"}` with RSA-OAEP-256 and posts `POST /api/auth/login {nonce, ciphertext}`.
+  3. Server decrypts with the private key (`SALESAGENT_LOGIN_PRIVATE_KEY`, Key Vault; an ephemeral key is generated when unset for single-replica local runs), checks the embedded nonce equals the unused, unexpired challenge, then verifies the scrypt hash in constant time (a dummy hash is checked for unknown users).
+  4. Success → session cookie; failures → one generic `401 Invalid username or password`. 5 consecutive failures lock the account for 15 minutes. Disabled accounts cannot sign in.
+- **Session rules:** idle timeout 60 minutes (sliding), absolute 12 hours; logout revokes; password change or reset revokes the user's other sessions; disabling an account revokes all its sessions. State-changing staff requests must also carry the `X-Salesagent-Request: 1` header (a cross-site form cannot send it) in addition to `SameSite=Strict`.
+- **Password policy:** 12–128 characters, not containing the username, not on a small common-password list, not equal to the current password.
+- **Must change password:** while set, every `/api/staff/*` route except `me`, `me/profile` (read) and the auth routes returns `403 password_change_required`.
+- **APIs:** `GET /api/auth/challenge`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/password` (encrypted `{current_password, new_password, nonce}`), `GET/PUT /api/staff/me/profile`, `GET/POST /api/staff/accounts`, `PUT /api/staff/accounts/{id}`, `POST /api/staff/accounts/{id}/reset-password`.
+- **Audit:** sign-in success/failure, lockout, sign-out, password change/reset, account create/update/disable are written to `audit_event`. Never log passwords, ciphertext, session tokens or temporary passwords.
+- **`/local/*`:** remains a loopback-only automation harness in `ENV=local` (tests, scripts); it is no longer used by the portal, and the simulator moves to signed-in calls in step 07d.
+
+**Implementation steps (each step is committed only after its verification passes):**
+
+| Step | Scope | Verification |
+|---|---|---|
+| **07a** | Backend `staff_accounts` module: schema, scrypt hashing, password policy, accounts and profile service, bootstrap admin, session store, login challenge and RSA decryption, DB-backed roster for handover routing and team overview. | `pytest`, `mypy`, `ruff`, `lint-imports` |
+| **07b** | Backend API: `/api/auth/*`, session-cookie `current_staff_user` replacing Entra staff auth in all environments, must-change-password gate, profile and account administration endpoints, audit; Entra verifier kept only for `/internal/agent/*` and no longer required by settings. | same + new `test_staff_accounts.py`, updated `test_auth.py` |
+| **07c** | Portal: sign-in page (WebCrypto RSA-OAEP), forced password change, **My profile** page (profile, photo, password, working hours), **Users** admin page (create, edit, disable, reset with one-time password display), sign-out; proxy relays cookies and `/api/auth/*`; "Viewing as" switcher and `X-Local-*` headers removed. | `npm run typecheck`, `npm run build`, browser check |
+| **07d** | Simulator sales pane: sign in with a staff account through the simulator server (encrypted the same way), calls use the session instead of `X-Local-User`. | `npm run build`, `npm test` |
+| **07e** | Azure `dev`: remove Easy Auth, Blob token store and Entra audience from `infra/dev/main.bicep`; add Key Vault secrets for the login private key and bootstrap admin; rebuild and push images; redeploy; delete the Entra app registration and its Key Vault secret; retire `scripts/setup-entra-dev.ps1`; update `AGENTS.md`. | `az bicep build`, deployment, live browser sign-in |
+
+**Acceptance Criteria:**
+- No staff route accepts `X-Local-User`, an Entra token or Easy Auth headers; without a valid session cookie `/api/staff/*` returns `401`.
+- The login request body contains only `nonce` and `ciphertext`; replaying it returns `401`; a wrong nonce, expired nonce or tampered ciphertext returns `401`.
+- Passwords are stored only as scrypt hashes; no plaintext or ciphertext credential appears in logs or audit details.
+- Lockout after 5 failures; disabled accounts and revoked/expired sessions are rejected.
+- A new account must change its temporary password before using the portal.
+- Admin can create, edit, disable and reset accounts; Manager can reset only Sales accounts; Sales can edit only their own profile.
+- Handover routing uses active database accounts; a disabled salesperson is never chosen.
+- `/internal/agent/*` still requires the Foundry agent's managed identity in non-local environments.
+- In Azure `dev`, the portal opens a sign-in page (no Microsoft redirect) and a bootstrapped admin can sign in, change the password and create staff.
+
+**Verification Gate:**
+```powershell
+Set-Location backend
+.\.venv\Scripts\python.exe -m pytest --tb=short
+.\.venv\Scripts\python.exe -m mypy
+.\.venv\Scripts\ruff.exe check src tests
+.\.venv\Scripts\lint-imports.exe
+Set-Location ..\portal
+npm run typecheck
+npm run build
+Set-Location ..\simulator
+npm run build
+npm test
+az bicep build --file ..\infra\dev\main.bicep
+```

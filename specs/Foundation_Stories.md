@@ -40,7 +40,7 @@ Targets are proposals pending [OQ-A03](./Open_Questions.md), which is deferred u
 |---|---|---|
 | Application security | OWASP ASVS (proposed **Level 2**), OWASP Top 10 | FND-SEC-1, 2, 5, 6 |
 | AI/agent security | OWASP Top 10 for LLM Applications: prompt injection, insecure output handling, excessive agency, sensitive data disclosure, unbounded consumption | FND-SEC-11, FND-AI-1, 5 |
-| Identity and access | Central identity provider, MFA for privileged roles, deny-by-default RBAC with object-level checks, short-lived tokens | FND-SEC-1, 2 |
+| Identity and access | Built-in staff accounts with encrypted credential transport, slow password hashes, lockout and revocable short sessions **[Decision OQ-A02]**; MFA for privileged roles before production (OQ-A19); deny-by-default RBAC with object-level checks | FND-SEC-1, 2 |
 | Data protection | TLS in transit; encryption at rest with managed keys; field-level protection for high-risk PII; minimised logging | FND-SEC-4, 8 |
 | Secrets | Managed secret store, rotation, no secrets in code, images or logs | FND-SEC-3, FND-ENG-3 |
 | Supply chain | Locked dependencies, vulnerability/SAST/secret/container scanning, SBOM, signed artifacts | FND-ENG-3 |
@@ -139,8 +139,8 @@ Format: **As a** role, **I want** capability, **so that** value. "Blocked by" li
 
 | ID | Story | Acceptance criteria | Size | Depends | Blocked by | Traces |
 |---|---|---|---|---|---|---|
-| FND-SEC-1 | As staff, I want secure sign-in, so that only verified people reach the portal and APIs. | OIDC sign-in with the chosen identity provider; MFA for privileged roles; short-lived tokens; secure cookie flags; session timeout and revocation; brute-force and lockout protection; no shared accounts. | M | ENG-5 | OQ-A02 | FR-ADM-2 |
-| FND-SEC-2 | As the business, I want role-based access, so that people see only what they need. | Roles (admin, sales, manager, content owner, compliance, operator) with permissions as configuration; deny-by-default; object-level checks (e.g., sales sees assigned leads where configured); automated authorization tests per endpoint; privileged actions audited. | M | SEC-1, PLT-1 | OQ-A02, OQ-A12, OQ-A14 | FR-ADM-2 |
+| FND-SEC-1 | As staff, I want secure sign-in, so that only verified people reach the portal and APIs. | Built-in staff accounts **[Decision OQ-A02]**: username/password encrypted in the browser with a one-time server key and single-use nonce (on top of TLS); salted scrypt hashes; secure HttpOnly SameSite=Strict session cookie; idle and absolute session timeout and revocation; brute-force lockout; admin-created personal accounts only (no shared accounts) with forced change of the temporary password; MFA for privileged roles before production (OQ-A19). Delivered by [PROD-07](./Dev_Production_Rollout_Stories.md). | M | ENG-5 | OQ-A19 (MFA criterion only) | FR-ADM-2, FR-ADM-6 |
+| FND-SEC-2 | As the business, I want role-based access, so that people see only what they need. | Roles (admin, sales, manager, content owner, compliance, operator) with permissions as configuration; deny-by-default; object-level checks (e.g., sales sees assigned leads where configured); automated authorization tests per endpoint; privileged actions audited. | M | SEC-1, PLT-1 | OQ-A12, OQ-A14 | FR-ADM-2 |
 | FND-SEC-3 | As the security owner, I want managed secrets, so that credentials are never exposed. | All credentials in the secret manager; rotation procedure; runtime retrieval with least-privilege identity; no secrets in code, images, logs or CI output; break-glass process documented. Locally: secrets kept outside the repo (non-committed file or local secret store). | S | ENG-4 | OQ-A17 | NFR-7 |
 | FND-SEC-4 | As the business, I want encryption and key management, so that stolen data is unreadable. | TLS 1.2+ everywhere including internal calls where supported; encryption at rest for database, object storage and backups; managed keys with rotation; field-level protection or hashing for high-risk PII lookup keys as decided in the data matrix. | M | ENG-4, GOV-4 | OQ-A17, OQ-A11 | NFR-7 |
 | FND-SEC-5 | As the security owner, I want hardened webhook endpoints, so that forged or replayed events are rejected. | Per-provider signature verification; timestamp/nonce replay protection; payload size limits and schema validation; rate limiting; provider IP allow-listing where supported; rejected events logged without sensitive content. The simulator signs webhooks with a local test secret so verification is exercised locally. | M | PLT-3 | OQ-A09 (live only), OQ-A15 | NFR-7, FR-CAP-3 |
@@ -233,7 +233,7 @@ Feature epics (see requirements section 5): WhatsApp pilot journey, query-first 
 
 ## 8. Assumptions in this plan
 
-- The stack follows requirements section 9. The cloud is **Azure** (OQ-A01) and the agent runs on **Azure AI Foundry** (OQ-A08). Choosing a different queue or identity provider may change the ENG, SEC and PLT stories.
+- The stack follows requirements section 9. The cloud is **Azure** (OQ-A01) and the agent runs on **Azure AI Foundry** (OQ-A08). Staff sign in with built-in accounts (OQ-A02). Choosing a different queue may change the ENG, SEC and PLT stories.
 - Work is **local-first** (section 4.2). Deferred questions use recommended defaults provisionally, and those defaults are confirmed before any Azure deployment.
 - Security targets (ASVS L2, MFA for privileged users, pre-go-live independent review) are proposals pending OQ-A03 and OQ-A13.
 - Sizes assume a small team and managed services; they are not commitments.
