@@ -43,6 +43,7 @@ Use this table to jump directly to the owning files without broad searches.
 | **Azure `dev` staff sign-in (Key Vault login key & bootstrap admin `admin`; no Easy Auth)** | `scripts/setup-staff-login-dev.ps1`, `infra/dev/main.bicep` (`loginPrivateKeySecretName`, `bootstrapAdmin*`, API `secrets`), `portal/app/api/backend/[...path]/route.ts` | Sign in at the portal URL; `/api/auth/login` sets a `Secure` HttpOnly cookie |
 | **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
 | **WhatsApp two-pane simulator** (sales pane signs in with a staff account; session cookie held by the simulator server, sealed RSA-OAEP credentials) | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
+| **Open Questions Board Copilot canvas** (`specs-open-questions-board`, start-on-first-use) | `.github/extensions/open-questions-board/extension.json`, `extension.mjs`, `markdown.mjs`, `storage.mjs`, `server.mjs`, `ui.mjs` | `node --test .github/extensions/open-questions-board/extension.test.mjs` |
 
 ---
 

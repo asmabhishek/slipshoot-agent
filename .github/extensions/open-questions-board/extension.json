@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "specs-open-questions-board",
+      "displayName": "Open Questions Board",
+      "description": "Displays, filters, and updates open questions from a Markdown open-questions specification file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filePath": {
+            "type": "string",
+            "description": "Absolute path to the Open_Questions.md file to manage."
+          },
+          "statusFilter": {
+            "type": "string",
+            "enum": ["All", "Open", "Resolved", "Defaulted", "Deferred", "Superseded"],
+            "description": "Optional initial status filter."
+          }
+        },
+        "required": ["filePath"]
+      },
+      "actions": [
+        {
+          "name": "get_summary",
+          "description": "Returns question counts by status and part plus matching questions from the Markdown file.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["All", "Open", "Resolved", "Defaulted", "Deferred", "Superseded"]
+              },
+              "part": {
+                "type": "string",
+                "description": "Optional part filter such as 'All', 'A', or 'B'."
+              },
+              "search": {
+                "type": "string",
+                "description": "Optional case-insensitive substring filter."
+              }
+            }
+          }
+        },
+        {
+          "name": "update_question",
+          "description": "Updates a question's status and/or answer in the Open_Questions.md file.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Question ID, e.g. OQ-B05."
+              },
+              "status": {
+                "type": "string",
+                "enum": ["Open", "Resolved", "Defaulted", "Deferred", "Superseded"]
+              },
+              "answer": {
+                "type": "string",
+                "description": "Updated answer or decision text."
+              },
+              "decidedBy": {
+                "type": "string",
+                "description": "Optional owner or role who made the decision."
+              },
+              "date": {
+                "type": "string",
+                "description": "Optional YYYY-MM-DD decision date (defaults to today)."
+              },
+              "appendChangelog": {
+                "type": "boolean",
+                "description": "Whether to append a row to the Change log table when present (default true)."
+              }
+            },
+            "required": ["id"]
+          }
+        },
+        {
+          "name": "accept_default",
+          "description": "Marks a question as Defaulted using its recommended default.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Question ID, e.g. OQ-B05."
+              },
+              "decidedBy": {
+                "type": "string",
+                "description": "Optional owner or role accepting the default."
+              },
+              "note": {
+                "type": "string",
+                "description": "Optional extra note to include with the accepted default."
+              },
+              "date": {
+                "type": "string",
+                "description": "Optional YYYY-MM-DD decision date (defaults to today)."
+              }
+            },
+            "required": ["id"]
+          }
+        },
+        {
+          "name": "add_question",
+          "description": "Appends a new open question row to a Part table in Open_Questions.md.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "part": {
+                "type": "string",
+                "description": "Target part key such as 'A' or 'B'."
+              },
+              "id": {
+                "type": "string",
+                "description": "Unique question ID, e.g. OQ-B23."
+              },
+              "question": {
+                "type": "string",
+                "description": "Question text."
+              },
+              "recommendedDefault": {
+                "type": "string",
+                "description": "Recommended default answer."
+              },
+              "blocks": {
+                "type": "string",
+                "description": "Blocked story IDs or '—'."
+              },
+              "updateOnResolution": {
+                "type": "string",
+                "description": "Requirement sections to update when resolved."
+              },
+              "status": {
+                "type": "string",
+                "enum": ["Open", "Resolved", "Defaulted", "Deferred", "Superseded"]
+              },
+              "answer": {
+                "type": "string",
+                "description": "Optional initial answer or note."
+              },
+              "decidedBy": {
+                "type": "string",
+                "description": "Optional author for the Change log entry."
+              }
+            },
+            "required": ["part", "id", "question", "recommendedDefault"]
+          }
+        },
+        {
+          "name": "set_filters",
+          "description": "Updates the active filters and selected question shown in the canvas panel.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["All", "Open", "Resolved", "Defaulted", "Deferred", "Superseded"]
+              },
+              "part": {
+                "type": "string",
+                "description": "Part filter ('All', 'A', 'B', etc.)."
+              },
+              "tier": {
+                "type": "string",
+                "description": "Priority tier filter ('All' or tier label)."
+              },
+              "search": {
+                "type": "string",
+                "description": "Search query string."
+              },
+              "selectedId": {
+                "type": "string",
+                "description": "Question ID to select and inspect."
+              }
+            }
+          }
+        },
+        {
+          "name": "reload_file",
+          "description": "Reloads the Open_Questions.md file from disk and refreshes the live canvas.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ]
+    }
+  ]
+}
