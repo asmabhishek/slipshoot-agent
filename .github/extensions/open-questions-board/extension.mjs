@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CanvasError, createCanvas, joinSession } from '@github/copilot-sdk/extension';
 import declaration from './extension.json' with { type: 'json' };
 import { buildSummary, readOpenQuestionsFile } from './markdown.mjs';
@@ -7,6 +8,10 @@ import { createBoardServer } from './server.mjs';
 import { saveViewState } from './storage.mjs';
 
 const instances = new Map();
+
+// Workspace-scoped: this file lives at <repo>/.github/extensions/open-questions-board/.
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const DEFAULT_FILE_PATH = path.join(REPO_ROOT, 'specs', 'Open_Questions.md');
 
 function toCanvasError(error, fallbackCode = 'OPERATION_FAILED') {
 	if (error instanceof CanvasError) return error;
@@ -162,12 +167,16 @@ session = await joinSession({
 				: {}),
 			open: async ({ instanceId, input }) => {
 				try {
-					const resolvedPath = await validateFilePath(input?.filePath);
+					const existing = instances.get(instanceId);
+					const requestedPath =
+						typeof input?.filePath === 'string' && input.filePath.trim()
+							? input.filePath
+							: existing?.getFilePath() ?? DEFAULT_FILE_PATH;
+					const resolvedPath = await validateFilePath(requestedPath);
 					if (input?.statusFilter) {
 						await saveViewState(resolvedPath, { status: input.statusFilter });
 					}
 
-					const existing = instances.get(instanceId);
 					if (existing) {
 						existing.setFilePath(resolvedPath);
 						const full = await existing.loadFullState();

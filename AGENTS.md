@@ -44,6 +44,8 @@ Use this table to jump directly to the owning files without broad searches.
 | **Catalogue & business profile** | `backend/catalogue/decor_catalogue.json`, `business_profile.json`, `backend/src/salesagent/knowledge/` | `backend/tests/test_agent.py` |
 | **WhatsApp two-pane simulator** (sales pane signs in with a staff account; session cookie held by the simulator server, sealed RSA-OAEP credentials) | `simulator/src/providers/whatsapp/provider.ts`, `simulator/public/whatsapp/app.js`, `chat.js`, `chat.css`, `index.html`, `demo.js` | `simulator/test/whatsapp.test.js` |
 | **Open Questions Board Copilot canvas** (`specs-open-questions-board`, start-on-first-use) | `.github/extensions/open-questions-board/extension.json`, `extension.mjs`, `markdown.mjs`, `storage.mjs`, `server.mjs`, `ui.mjs` | `node --test .github/extensions/open-questions-board/extension.test.mjs` |
+| **Harness Map Copilot canvas** (`slipshoot-harness-map`, start-on-first-use) | `.github/extensions/harness-map/extension.json`, `extension.mjs`, `map.mjs`, `server.mjs`, `ui.mjs` | `node --test .github/extensions/harness-map/extension.test.mjs` |
+| **Agent Builder Copilot canvas** (`slipshoot-agent-builder`): drag-and-drop flow board with zoom/pan/fit, auto-layout and minimap (wire agent→subagent / agent→skill as drafts), collapsible/resizable panels (prefs in `~/.copilot/extension-data/slipshoot-agent-builder/ui-prefs.json`), form editor with field diagnostics and Properties/Preview/Checks/Tokens tabs; VS Code GitHub Copilot export (supported keys/tools only, no `agents:` — delegations are Canvas-only metadata in `flow-layout.json` plus a generated body guidance section); diff review before sync; model, user-invocation, AI SDLC tags, token estimates, generated roster (section 6); coding-agent contract via `manage-harness` skill + CI; `flow-diagram` skill (MIT, upstream copy) renders static diagrams | `.github/extensions/agent-builder/` (`contract.mjs`, `catalog.mjs`, `builder.mjs`, `flow.mjs`, `flow-layout.json`, `drafts.mjs`, `server.mjs`, `ui.mjs`, `models.json`, `validate.mjs`), `.github/skills/manage-harness/SKILL.md`, `.github/skills/flow-diagram/`, `.github/workflows/harness-check.yml` | `node --test .github/extensions/agent-builder/extension.test.mjs`, `node .github/extensions/agent-builder/validate.mjs` |
 
 ---
 
@@ -87,3 +89,24 @@ npm test
 - Backend (API + built-in worker + follow-ups): `scripts\run.ps1` (`http://127.0.0.1:8000`)
 - WhatsApp Simulator: `scripts\simulator.ps1` (`http://127.0.0.1:4174/whatsapp/`)
 - Sales Portal (optional): `scripts\portal.ps1` (`http://127.0.0.1:3000`)
+
+---
+
+<!-- harness-roster:start -->
+## 6. Agent & Skill Roster (generated)
+
+Generated from `.github/agents` and `.github/skills` by the Agent Builder canvas or `node .github/extensions/agent-builder/validate.mjs --write-roster`. Do not edit this section by hand; edit the agent or skill file instead.
+
+| Agent | Use for | Model | Skills | Calls | AI SDLC | In picker | Subagent |
+|---|---|---|---|---|---|---|---|
+| `design` | A responsibility here to convert requirement into a design. | default | - | - | - | no | yes |
+| `orchestrate` | A responsibility here to orchestrate other agents and take proper handoff from sub-agents. | default | `resolve-open-questions` | `design` | - | yes | yes |
+| `requirements-steward` | Keeps the AI Sales Agent requirements, foundation stories and open questions consistent. | default | - | - | - | yes | yes |
+| `sales-agent-engineer` | Implements and refactors features cleanly across the AI Sales Agent backend, WhatsApp simulator and specs while preserving module boundar... | default | - | - | - | yes | yes |
+
+| Skill | Use for | AI SDLC | Slash command | Auto-load |
+|---|---|---|---|---|
+| `flow-diagram` | Use when the user asks to create, revise, resume, validate or diagnose flowcharts, architecture diagrams, sequence diagrams or animated p... | - | yes | yes |
+| `manage-harness` | Create or edit Copilot custom agents and skills in this repo (model, skills, tools, user invocation, AI SDLC tags) and keep the AGENTS.md... | Build, Monitor & Improve | no | yes |
+| `resolve-open-questions` | Apply answers to open questions (OQ-A##, OQ-B##) by updating Open_Questions.md, the consolidated requirements document and the foundation... | - | yes | yes |
+<!-- harness-roster:end -->

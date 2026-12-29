@@ -11,15 +11,14 @@
         "properties": {
           "filePath": {
             "type": "string",
-            "description": "Absolute path to the Open_Questions.md file to manage."
+            "description": "Optional absolute path to an Open_Questions.md file. Defaults to specs/Open_Questions.md in this repository."
           },
           "statusFilter": {
             "type": "string",
             "enum": ["All", "Open", "Resolved", "Defaulted", "Deferred", "Superseded"],
             "description": "Optional initial status filter."
           }
-        },
-        "required": ["filePath"]
+        }
       },
       "actions": [
         {

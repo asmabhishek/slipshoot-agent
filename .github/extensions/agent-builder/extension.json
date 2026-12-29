@@ -1,0 +1,140 @@
+{
+	"version": 1,
+	"initialization": "module",
+	"canvases": [
+		{
+			"id": "slipshoot-agent-builder",
+			"displayName": "Agent Builder",
+			"description": "Designs Copilot agents and skills on a drag-and-drop flow board or form, with model, skills, subagents, invocation, AI SDLC tags and token estimates.",
+			"actions": [
+				{
+					"name": "get_catalog",
+					"description": "Returns agents, skills, drafts (with field diagnostics and fixes), models, the VS Code GitHub Copilot export profile, Canvas delegations, roster status and token estimates. Optionally filter by kind or AI SDLC stage.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"kind": { "type": "string", "enum": ["agent", "skill"] },
+							"sdlc": { "type": "string", "enum": ["plan", "design", "build", "test", "deploy", "monitor"] }
+						},
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "create_draft",
+					"description": "Creates a private draft agent or skill from a plain-language description. Pass a full instructions body to replace the starter template. Nothing is written to the repo until approve_draft.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"kind": { "type": "string", "enum": ["agent", "skill"] },
+							"description": { "type": "string", "description": "What it does and when to use it." },
+							"name": { "type": "string", "description": "lowercase-with-hyphens; suggested from the description when omitted." },
+							"body": { "type": "string", "description": "Markdown instructions." },
+							"model": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Preferred model id(s), first available wins." },
+							"tools": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Agents only. Tool aliases; null means all tools." },
+							"skills": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Skill names loaded into the agent." },
+							"agents": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Intended delegates, stored as Canvas metadata and written as delegation guidance in the body. Never written as agents: frontmatter; Copilot does not enforce it." },
+							"userInvocable": { "type": "boolean", "description": "Shown in the agent picker or / menu." },
+							"modelInvocable": { "type": "boolean", "description": "Other agents may call it / Copilot may auto-load it." },
+							"sdlc": { "type": "array", "items": { "type": "string", "enum": ["plan", "design", "build", "test", "deploy", "monitor"] } },
+							"position": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false, "description": "Optional Flow board position for the new box." }
+						},
+						"required": ["kind", "description"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "update_draft",
+					"description": "Changes fields on an existing draft. Only provided fields change.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"draftId": { "type": "string" },
+							"name": { "type": "string" },
+							"description": { "type": "string" },
+							"body": { "type": "string" },
+							"model": { "type": "array", "items": { "type": "string" } },
+							"tools": { "type": ["array", "null"], "items": { "type": "string" } },
+							"skills": { "type": "array", "items": { "type": "string" } },
+							"agents": { "type": "array", "items": { "type": "string" } },
+							"userInvocable": { "type": "boolean" },
+							"modelInvocable": { "type": "boolean" },
+							"sdlc": { "type": "array", "items": { "type": "string", "enum": ["plan", "design", "build", "test", "deploy", "monitor"] } }
+						},
+						"required": ["draftId"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "edit_item",
+					"description": "Opens an existing agent or skill as a draft for editing.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"kind": { "type": "string", "enum": ["agent", "skill"] },
+							"name": { "type": "string" }
+						},
+						"required": ["kind", "name"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "approve_draft",
+					"description": "Validates a draft, writes it to .github/agents/<name>.agent.md or .github/skills/<name>/SKILL.md for VS Code GitHub Copilot, saves its Canvas delegations and regenerates the AGENTS.md roster. Only call after the user has reviewed the diff and approves.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"draftId": { "type": "string" },
+							"previewHash": { "type": "string", "description": "Optional previewHash of the diff the user reviewed; approval fails if the draft or repo changed since." }
+						},
+						"required": ["draftId"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "discard_draft",
+					"description": "Deletes a draft without writing anything.",
+					"inputSchema": {
+						"type": "object",
+						"properties": { "draftId": { "type": "string" } },
+						"required": ["draftId"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "sync_roster",
+					"description": "Regenerates the managed agent and skill roster section in AGENTS.md."
+				},
+				{
+					"name": "get_flow",
+					"description": "Returns the Flow board: nodes (agent:<name>, skill:<name>, draft:<id>) with positions and status, and edges (subagent or skill) marked saved, added or removed (pending approval). Subagent edges are Canvas-only (writtenToFile false): Copilot cannot enforce them."
+				},
+				{
+					"name": "connect_nodes",
+					"description": "Wires an agent to a subagent (a Canvas-only delegation plus the agent tool; not written as agents: frontmatter and not enforceable by Copilot) or to a skill (written as skills:). Changes go into a draft the user approves; nothing is written to the repo.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"from": { "type": "string", "description": "Source agent node id, for example agent:sales-agent-engineer or draft:<id>." },
+							"to": { "type": "string", "description": "Target node id, for example agent:requirements-steward or skill:flow-diagram." }
+						},
+						"required": ["from", "to"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "disconnect_nodes",
+					"description": "Removes a subagent or skill link from an agent's draft. A draft left with no changes is discarded.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"from": { "type": "string" },
+							"to": { "type": "string" }
+						},
+						"required": ["from", "to"],
+						"additionalProperties": false
+					}
+				}
+			]
+		}
+	]
+}

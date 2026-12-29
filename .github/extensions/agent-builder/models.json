@@ -1,0 +1,14 @@
+{
+	"format": "slipshoot-agent-builder-models",
+	"version": 1,
+	"note": "Runtime model ids offered by the Agent Builder. Edit this list to match the models your Copilot host shows; custom ids can also be typed in the canvas.",
+	"models": [
+		{ "id": "claude-opus-5.5", "label": "Claude Opus 5.5" },
+		{ "id": "claude-sonnet-5", "label": "Claude Sonnet 5" },
+		{ "id": "claude-haiku-4.5", "label": "Claude Haiku 4.5" },
+		{ "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol" },
+		{ "id": "gpt-6-luna", "label": "GPT-6 Luna" },
+		{ "id": "gpt-5.3-codex", "label": "GPT-5.3 Codex" },
+		{ "id": "gemini-4-neon", "label": "Gemini 4 Neon" }
+	]
+}

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "slipshoot-harness-map",
+      "displayName": "Harness Map",
+      "description": "Visualizes repository agents, skills, instructions, and hooks with links between related files.",
+      "actions": [
+        {
+          "name": "get_map",
+          "description": "Returns the current repository harness inventory and file relationships."
+        },
+        {
+          "name": "refresh_map",
+          "description": "Rescans the workspace and updates the open Harness Map."
+        }
+      ]
+    }
+  ]
+}

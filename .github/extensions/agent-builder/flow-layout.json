@@ -1,0 +1,31 @@
+{
+  "format": "slipshoot-agent-builder-flow",
+  "version": 2,
+  "positions": {
+    "agent:design": {
+      "x": 151,
+      "y": 155
+    },
+    "agent:orchestrate": {
+      "x": 119,
+      "y": 8
+    },
+    "agent:requirements-steward": {
+      "x": 0,
+      "y": 292
+    },
+    "agent:sales-agent-engineer": {
+      "x": 275,
+      "y": 345
+    },
+    "skill:flow-diagram": {
+      "x": 123,
+      "y": 317
+    }
+  },
+  "delegations": {
+    "orchestrate": [
+      "design"
+    ]
+  }
+}

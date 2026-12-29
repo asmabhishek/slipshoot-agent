@@ -1,0 +1,34 @@
+name: Harness check
+
+# Validates Copilot agents, skills and the generated AGENTS.md roster, whoever changed them
+# (a person, the Agent Builder canvas or the Copilot coding agent).
+on:
+  pull_request:
+    paths:
+      - ".github/agents/**"
+      - ".github/skills/**"
+      - ".github/extensions/agent-builder/**"
+      - "AGENTS.md"
+  push:
+    branches: [main]
+    paths:
+      - ".github/agents/**"
+      - ".github/skills/**"
+      - ".github/extensions/agent-builder/**"
+      - "AGENTS.md"
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Agent Builder tests
+        run: node --test .github/extensions/agent-builder/extension.test.mjs
+      - name: Validate agents, skills and roster
+        run: node .github/extensions/agent-builder/validate.mjs
