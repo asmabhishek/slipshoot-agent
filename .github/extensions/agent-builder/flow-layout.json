@@ -3,84 +3,84 @@
   "version": 3,
   "positions": {
     "agent:code-review-agent": {
-      "x": 2280,
-      "y": 40
+      "x": 40,
+      "y": 1198
     },
     "agent:coding-agent": {
-      "x": 1960,
-      "y": 40
+      "x": 40,
+      "y": 1022
     },
     "agent:design": {
-      "x": 1320,
-      "y": 40
+      "x": 40,
+      "y": 707
     },
     "agent:observability-feedback": {
-      "x": 3560,
-      "y": 40
+      "x": 40,
+      "y": 1848
     },
     "agent:orchestrate": {
-      "x": 360,
-      "y": 40
+      "x": 40,
+      "y": 179
     },
     "agent:release-readiness": {
-      "x": 2600,
-      "y": 40
+      "x": 40,
+      "y": 1374
     },
     "agent:repo-navigator": {
-      "x": 1000,
-      "y": 40
+      "x": 40,
+      "y": 531
     },
     "agent:requirements-analyst": {
-      "x": 680,
-      "y": 40
+      "x": 40,
+      "y": 355
     },
     "agent:requirements-steward": {
-      "x": 3880,
-      "y": 40
+      "x": 40,
+      "y": 2024
     },
     "agent:sales-agent-engineer": {
-      "x": 3880,
-      "y": 161
+      "x": 340,
+      "y": 2024
     },
     "agent:verification-agent": {
-      "x": 2280,
-      "y": 178
+      "x": 340,
+      "y": 1198
     },
     "skill:code-review": {
-      "x": 4200,
-      "y": 40
+      "x": 40,
+      "y": 2183
     },
     "skill:flow-diagram": {
-      "x": 4200,
-      "y": 403
+      "x": 940,
+      "y": 2183
     },
     "skill:manage-harness": {
-      "x": 4200,
-      "y": 524
+      "x": 1240,
+      "y": 2183
     },
     "skill:python": {
-      "x": 4200,
-      "y": 161
+      "x": 340,
+      "y": 2183
     },
     "skill:resolve-open-questions": {
-      "x": 4200,
-      "y": 645
+      "x": 1540,
+      "y": 2183
     },
     "skill:typescript": {
-      "x": 4200,
-      "y": 282
+      "x": 640,
+      "y": 2183
     },
     "step:deploy-pipeline": {
-      "x": 3240,
-      "y": 40
+      "x": 40,
+      "y": 1689
     },
     "step:plan-approval": {
-      "x": 1640,
-      "y": 40
+      "x": 40,
+      "y": 883
     },
     "step:release-approval": {
-      "x": 2920,
-      "y": 40
+      "x": 40,
+      "y": 1550
     },
     "step:request": {
       "x": 40,

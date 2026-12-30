@@ -120,9 +120,11 @@ dialog#syncDialog::backdrop { background:rgb(0 0 0 / .45); }
 #flowPanel { display:none; padding:0; flex:1; min-height:0; flex-direction:column; overflow:hidden; }
 body.mode-flow #editor { display:none; }
 body.mode-flow #flowPanel { display:flex; }
-.palette { display:none; }
-body.mode-flow .palette { display:block; }
+.palette h3 { font-size:12px; margin:8px 0 2px; color:var(--muted); font-weight:600; }
 .chip { display:inline-flex; align-items:center; gap:6px; border:1px dashed var(--accent); border-radius:8px; padding:6px 10px; margin:2px 4px 2px 0; cursor:grab; background:transparent; }
+.chip.step-start { border-color:var(--ok); }
+.chip.step-gate { border-color:var(--warn); }
+.chip.step-pipeline { border-color:#8a5cf6; }
 .toolbar { flex:none; display:flex; gap:6px; align-items:center; padding:6px 8px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
 .toolbar .sep { width:1px; align-self:stretch; background:var(--line); margin:0 2px; }
 .legend { display:inline-flex; gap:4px 12px; font-size:12px; color:var(--muted); margin-left:auto; flex-wrap:wrap; }
@@ -162,7 +164,7 @@ body.mode-flow .palette { display:block; }
 .node .badge.e { color:var(--err); } .node .badge.p { color:var(--warn); }
 .port { position:absolute; right:-11px; top:50%; transform:translateY(-50%); width:20px; height:20px; border-radius:50%; padding:0; background:var(--accent); border:2px solid var(--panel); color:#fff; font-size:13px; line-height:14px; cursor:crosshair; }
 .inport { position:absolute; left:-7px; top:50%; transform:translateY(-50%); width:10px; height:10px; border-radius:50%; background:var(--muted); }
-.popover { position:absolute; z-index:6; width:280px; background:var(--panel); border:1px solid var(--accent); border-radius:8px; padding:10px; box-shadow:0 4px 16px rgb(0 0 0 / .25); cursor:auto; }
+.popover { position:absolute; z-index:6; width:280px; transform-origin:top left; background:var(--panel); border:1px solid var(--accent); border-radius:8px; padding:10px; box-shadow:0 4px 16px rgb(0 0 0 / .25); cursor:auto; }
 .links li { display:flex; justify-content:space-between; gap:6px; align-items:center; padding:2px 0; }
 #minimap { position:absolute; right:10px; bottom:10px; width:180px; height:120px; background:var(--panel); border:1px solid var(--line); border-radius:6px; cursor:pointer; box-shadow:0 1px 4px rgb(0 0 0 / .15); }
 body.no-minimap #minimap { display:none; }
@@ -213,10 +215,16 @@ body.trace-on #traceBar { display:block; }
 		<div class="side-head"><h2>Library</h2><button type="button" class="icon" data-toggle-panel="left" aria-controls="leftPanel" aria-expanded="true" aria-label="Collapse library panel" title="Collapse">⟨</button></div>
 		<div class="side-body">
 		<div class="palette">
-			<h2>Drag onto the board</h2>
-			<button type="button" class="chip" draggable="true" data-new="agent" title="Drag onto the board, or press Enter">＋ New agent</button>
-			<button type="button" class="chip" draggable="true" data-new="skill" title="Drag onto the board, or press Enter">＋ New skill</button>
-			<p class="hint">Drag the <strong>●</strong> on an agent onto another agent (delegation, Canvas only) or a skill (written as <code>skills:</code>). Changes become drafts you review and sync.</p>
+			<h2>Add to the board</h2>
+			<p class="hint">Drag onto the board, or click to place it in view.</p>
+			<h3>Agents and skills <span class="hint">files, saved as drafts</span></h3>
+			<button type="button" class="chip" draggable="true" data-new="agent" title="New agent file (.github/agents). Drag onto the board, or press Enter">＋ New agent</button>
+			<button type="button" class="chip" draggable="true" data-new="skill" title="New skill file (.github/skills). Drag onto the board, or press Enter">＋ New skill</button>
+			<h3>Workflow steps <span class="hint">Canvas only, no file</span></h3>
+			<button type="button" class="chip step-start" draggable="true" data-step="start" title="Entry point where a request comes in. Drag onto the board, or press Enter">▶ Start</button>
+			<button type="button" class="chip step-gate" draggable="true" data-step="gate" title="A person approves before the flow continues, for example plan or release approval. Drag onto the board, or press Enter">✋ Human gate</button>
+			<button type="button" class="chip step-pipeline" draggable="true" data-step="pipeline" title="The approved deployment workflow that ships the change. Drag onto the board, or press Enter">🚀 Pipeline</button>
+			<p class="hint">Then drag the <strong>●</strong> on an agent onto another agent (delegation), a skill (written as <code>skills:</code>) or a step (hand-off). Put a <strong>Human gate</strong> between the agent that prepares work and the one that acts on it, for example <em>design → gate → coding-agent</em>.</p>
 		</div>
 		<h2>Create from description</h2>
 		<form id="createForm">
@@ -235,6 +243,7 @@ body.trace-on #traceBar { display:block; }
 		<label for="sdlcFilter">AI SDLC stage</label>
 		<select id="sdlcFilter"></select>
 		<h2>Drafts</h2><ul class="list" id="draftList"></ul>
+		<h2>Workflow steps</h2><ul class="list" id="stepList"></ul>
 		<h2>Agents</h2><ul class="list" id="agentList"></ul>
 		<h2>Skills</h2><ul class="list" id="skillList"></ul>
 		</div>
@@ -302,6 +311,10 @@ body.trace-on #traceBar { display:block; }
 						<input type="text" id="stepName" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="plan-approval">
 						<label for="stepLabelIn">Label <span class="hint">shown on the board</span></label>
 						<input type="text" id="stepLabelIn" maxlength="80" placeholder="Human Plan Approval">
+						<div id="stepApproverRow"><label for="stepApproverIn">Approver <span class="hint">who approves, for example "Tech lead"</span></label>
+						<input type="text" id="stepApproverIn" maxlength="120"></div>
+						<div id="stepWorkflowRow"><label for="stepWorkflowIn">Workflow file <span class="hint">the approved deployment workflow</span></label>
+						<input type="text" id="stepWorkflowIn" maxlength="200" placeholder=".github/workflows/app-cd.yml"></div>
 						<span class="hint" id="stepHint" aria-live="polite"></span>
 						<div class="row" style="margin-top:6px"><button class="primary" type="submit">Add step</button><button type="button" id="stepCancel">Cancel</button></div>
 					</form>
@@ -552,6 +565,17 @@ function renderLists() {
 	const skills = state.skills.filter(matches);
 	$('agentList').innerHTML = agents.map(a => listButton('agent', a.fields.name, a.fields.name, itemMeta(a))).join('') || '<li class="empty">None.</li>';
 	$('skillList').innerHTML = skills.map(s => listButton('skill', s.fields.name, s.fields.name, itemMeta(s))).join('') || '<li class="empty">None.</li>';
+	const q = $('search').value.trim().toLowerCase();
+	const steps = Object.entries(state.steps || {}).filter(([name, s]) => !q || name.includes(q) || String(s.label || '').toLowerCase().includes(q));
+	$('stepList').innerHTML = steps.map(([name, s]) => listButton('step', name, s.label || name, stepMeta(s))).join('') ||
+		'<li class="empty">' + (q ? 'None match.' : 'None yet. Add a Start, Human gate or Pipeline from "Add to the board".') + '</li>';
+}
+
+function stepMeta(s) {
+	const kind = '<span class="tag">' + esc(STEP_KIND_LABEL[s.type] ?? s.type) + '</span> ';
+	if (s.type === 'gate') return kind + (s.approver ? 'Approver: ' + esc(s.approver) : '<span style="color:var(--warn)">approver not set</span>');
+	if (s.type === 'pipeline') return kind + (s.workflow ? esc(s.workflow) : '<span style="color:var(--warn)">workflow not set</span>');
+	return kind + 'entry point';
 }
 
 function renderHeader() {
@@ -1208,6 +1232,8 @@ function applyView() {
 	if (!state) return;
 	const board = $('board');
 	board.style.transform = 'translate(' + pan.x + 'px,' + pan.y + 'px) scale(' + zoom + ')';
+	// Popover forms live on the board at their drop point but stay readable at any zoom.
+	for (const id of ['dropForm', 'stepForm']) $(id).style.transform = 'scale(' + (1 / zoom) + ')';
 	board.classList.toggle('far', zoom < 0.6);
 	const vp = $('viewport');
 	vp.style.backgroundSize = (20 * zoom) + 'px ' + (20 * zoom) + 'px';
@@ -1576,7 +1602,7 @@ function flowProperties(t) {
 	const n = t?.node;
 	if (!n) {
 		const pending = state.drafts.length;
-		return '<h2>Flow board</h2><p class="hint">Drag boxes to arrange them, or use <em>Auto-layout</em>. Drag the <strong>●</strong> on an agent onto another agent to add a delegation, onto a skill to load it, or onto a step to hand off. Select a delegation link to set its kind (parallel, on pass, on fail with max loops, feedback). Use <em>Add step…</em> for a Start step, a human approval gate or a deployment pipeline, and <em>Trace</em> to check the order.</p>' +
+		return '<h2>Flow board</h2><p class="hint">Drag boxes to arrange them, or use <em>Auto-layout</em>. Drag the <strong>●</strong> on an agent onto another agent to add a delegation, onto a skill to load it, or onto a step to hand off. Select a delegation link to set its kind (parallel, on pass, on fail with max loops, feedback). Use the <em>Start</em>, <em>Human gate</em> and <em>Pipeline</em> chips in the Library (or <em>Add step…</em>) for workflow steps, and <em>Trace</em> to check the order.</p>' +
 			'<p class="hint"><span class="dest canvas">Canvas only</span> Positions, delegation links, link kinds and steps are saved in <code>.github/extensions/agent-builder/flow-layout.json</code>. ' + esc(HARNESS.label) + ' cannot enforce them; they are written as guidance in the agent body.</p>' +
 			'<h2>Pending drafts</h2>' + (pending ? '<ul class="list">' + state.drafts.map(d => '<li><button type="button" data-focus="' + esc(d.sourcePath ? d.kind + ':' + d.fields.name : 'draft:' + d.id) + '">' + esc(d.fields.name) + '<span class="meta">' + (d.sourcePath ? 'edit' : 'new ' + d.kind) + ' · ' + (d.validation.errors.length ? plural(d.validation.errors.length, 'error') : esc(syncState(d).text)) + '</span></button></li>').join('') + '</ul>' : '<p class="empty">No pending drafts.</p>');
 	}
@@ -2028,8 +2054,13 @@ $('review').addEventListener('click', event => {
 	if (preview) { previewMode = preview.dataset.preview; renderInspector(); $('review').querySelector('[data-preview="' + previewMode + '"]')?.focus(); }
 });
 
+/** Board point near the top-left of the visible view; read after switching to the Flow tab so pan and zoom are current. */
+const viewOrigin = () => ({ x: (40 - pan.x) / zoom, y: (60 - pan.y) / zoom });
+
 function openDropForm(kind, p) {
 	if (mode !== 'flow') setMode('flow');
+	if (mode !== 'flow') return;
+	p = p || viewOrigin();
 	dropPos = { x: Math.max(0, Math.round(p.x)), y: Math.max(0, Math.round(p.y)) };
 	const form = $('dropForm');
 	form.hidden = false;
@@ -2046,10 +2077,22 @@ document.querySelectorAll('[data-new]').forEach(chip => {
 	chip.addEventListener('dragstart', event => {
 		event.dataTransfer.setData('text/plain', 'new:' + chip.dataset.new);
 		event.dataTransfer.effectAllowed = 'copy';
+		if (mode !== 'flow') setTimeout(() => setMode('flow'), 0);
 	});
 	chip.addEventListener('click', () => {
 		if (isNarrow()) closeDrawers();
-		openDropForm(chip.dataset.new, { x: (40 - pan.x) / zoom, y: (60 - pan.y) / zoom });
+		openDropForm(chip.dataset.new, null);
+	});
+});
+document.querySelectorAll('[data-step]').forEach(chip => {
+	chip.addEventListener('dragstart', event => {
+		event.dataTransfer.setData('text/plain', 'step:' + chip.dataset.step);
+		event.dataTransfer.effectAllowed = 'copy';
+		if (mode !== 'flow') setTimeout(() => setMode('flow'), 0);
+	});
+	chip.addEventListener('click', () => {
+		if (isNarrow()) closeDrawers();
+		openStepForm(chip.dataset.step, null);
 	});
 });
 $('viewport').addEventListener('dragover', event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; });
@@ -2057,6 +2100,7 @@ $('viewport').addEventListener('drop', event => {
 	event.preventDefault();
 	const data = event.dataTransfer.getData('text/plain');
 	if (data === 'new:agent' || data === 'new:skill') openDropForm(data.slice(4), toBoard(event));
+	else if (data === 'step:start' || data === 'step:gate' || data === 'step:pipeline') openStepForm(data.slice(5), toBoard(event));
 });
 $('dropForm').addEventListener('pointerdown', event => event.stopPropagation());
 $('dropCancel').onclick = () => closeDropForm();
@@ -2095,17 +2139,36 @@ function closeStepForm() {
 	flushQueued();
 	$('addStep').focus();
 }
-$('addStep').onclick = () => {
+const STEP_DEFAULTS = { start: ['Request', 'request'], gate: ['Human Approval', 'approval'], pipeline: ['Approved Deployment Pipeline', 'deploy-pipeline'] };
+function syncStepFields() {
+	const type = $('stepType').value;
+	$('stepApproverRow').hidden = type !== 'gate';
+	$('stepWorkflowRow').hidden = type !== 'pipeline';
+}
+function openStepForm(type, p) {
 	if (mode !== 'flow') setMode('flow');
+	if (mode !== 'flow') return;
+	p = p || viewOrigin();
 	const form = $('stepForm');
 	form.hidden = false;
-	form.style.left = Math.max(0, Math.round((40 - pan.x) / zoom)) + 'px';
-	form.style.top = Math.max(0, Math.round((60 - pan.y) / zoom)) + 'px';
-	$('stepName').value = '';
-	$('stepLabelIn').value = '';
+	form.style.left = Math.max(0, Math.round(p.x)) + 'px';
+	form.style.top = Math.max(0, Math.round(p.y)) + 'px';
+	$('stepType').value = type;
+	const [label, base] = STEP_DEFAULTS[type] ?? ['', ''];
+	let name = base, i = 2;
+	while (name && (state.steps || {})[name]) name = base + '-' + i++;
+	$('stepLabelIn').value = label;
+	$('stepName').value = name;
+	delete $('stepName').dataset.touched;
+	$('stepApproverIn').value = '';
+	$('stepWorkflowIn').value = type === 'pipeline' ? '.github/workflows/app-cd.yml' : '';
 	$('stepHint').textContent = '';
-	$('stepType').focus({ preventScroll: true });
-};
+	syncStepFields();
+	$('stepLabelIn').focus({ preventScroll: true });
+	$('stepLabelIn').select();
+}
+$('stepType').addEventListener('change', syncStepFields);
+$('addStep').onclick = () => openStepForm('gate', null);
 $('stepForm').addEventListener('pointerdown', event => event.stopPropagation());
 $('stepCancel').onclick = () => closeStepForm();
 $('stepForm').addEventListener('keydown', event => { if (event.key === 'Escape') closeStepForm(); });
@@ -2121,12 +2184,14 @@ $('stepForm').addEventListener('submit', event => {
 	if ((state.steps || {})[name]) { $('stepHint').textContent = 'A step with this name already exists.'; $('stepName').focus(); return; }
 	const position = { x: parseInt($('stepForm').style.left, 10) || 0, y: parseInt($('stepForm').style.top, 10) || 0 };
 	const label = $('stepLabelIn').value.trim();
+	const type = $('stepType').value;
+	const extra = type === 'gate' ? { approver: $('stepApproverIn').value.trim() } : type === 'pipeline' ? { workflow: $('stepWorkflowIn').value.trim() } : {};
 	delete $('stepName').dataset.touched;
 	$('stepForm').hidden = true;
 	run(async () => {
-		await api('PUT', '/api/flow/steps', { name, type: $('stepType').value, label: label || name, position });
+		await api('PUT', '/api/flow/steps', { name, type, label: label || name, position, ...extra });
 		flowSel = 'step:' + name;
-		return 'Step "' + (label || name) + '" added. Connect it with its ● port, and fill in the approver or workflow in Properties.';
+		return 'Step "' + (label || name) + '" added. Drag the ● on the agent before it onto this step, then drag the ● on this step onto the next agent.';
 	});
 });
 $('toggleMinimap').onclick = () => {
@@ -2182,6 +2247,11 @@ document.addEventListener('click', event => {
 	const btn = event.target.closest('[data-select]');
 	if (!btn) return;
 	if (isNarrow()) closeDrawers();
+	if (btn.dataset.select === 'step') {
+		setMode('flow');
+		if (mode === 'flow') selectNode('step:' + btn.dataset.key, { scroll: true });
+		return;
+	}
 	if (mode === 'flow') {
 		const draft = btn.dataset.select === 'draft' ? state.drafts.find(d => d.id === btn.dataset.key) : null;
 		const id = draft ? (draft.sourcePath ? draft.kind + ':' + draft.fields.name : 'draft:' + draft.id) : btn.dataset.select + ':' + btn.dataset.key;
