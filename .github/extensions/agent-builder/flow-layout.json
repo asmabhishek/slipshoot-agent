@@ -1,31 +1,267 @@
 {
   "format": "slipshoot-agent-builder-flow",
-  "version": 2,
+  "version": 3,
   "positions": {
+    "agent:code-review-agent": {
+      "x": 2280,
+      "y": 40
+    },
+    "agent:coding-agent": {
+      "x": 1960,
+      "y": 40
+    },
     "agent:design": {
-      "x": 151,
-      "y": 155
+      "x": 1320,
+      "y": 40
+    },
+    "agent:observability-feedback": {
+      "x": 3560,
+      "y": 40
     },
     "agent:orchestrate": {
-      "x": 119,
-      "y": 8
+      "x": 360,
+      "y": 40
+    },
+    "agent:release-readiness": {
+      "x": 2600,
+      "y": 40
+    },
+    "agent:repo-navigator": {
+      "x": 1000,
+      "y": 40
+    },
+    "agent:requirements-analyst": {
+      "x": 680,
+      "y": 40
     },
     "agent:requirements-steward": {
-      "x": 0,
-      "y": 292
+      "x": 3880,
+      "y": 40
     },
     "agent:sales-agent-engineer": {
-      "x": 275,
-      "y": 345
+      "x": 3880,
+      "y": 161
+    },
+    "agent:verification-agent": {
+      "x": 2280,
+      "y": 178
+    },
+    "skill:code-review": {
+      "x": 4200,
+      "y": 40
     },
     "skill:flow-diagram": {
-      "x": 123,
-      "y": 317
+      "x": 4200,
+      "y": 403
+    },
+    "skill:manage-harness": {
+      "x": 4200,
+      "y": 524
+    },
+    "skill:python": {
+      "x": 4200,
+      "y": 161
+    },
+    "skill:resolve-open-questions": {
+      "x": 4200,
+      "y": 645
+    },
+    "skill:typescript": {
+      "x": 4200,
+      "y": 282
+    },
+    "step:deploy-pipeline": {
+      "x": 3240,
+      "y": 40
+    },
+    "step:plan-approval": {
+      "x": 1640,
+      "y": 40
+    },
+    "step:release-approval": {
+      "x": 2920,
+      "y": 40
+    },
+    "step:request": {
+      "x": 40,
+      "y": 40
     }
   },
   "delegations": {
+    "code-review-agent": [
+      "coding-agent",
+      "release-readiness"
+    ],
+    "coding-agent": [
+      "code-review-agent",
+      "verification-agent"
+    ],
+    "observability-feedback": [
+      "orchestrate"
+    ],
     "orchestrate": [
+      "requirements-analyst"
+    ],
+    "repo-navigator": [
       "design"
+    ],
+    "requirements-analyst": [
+      "repo-navigator"
+    ],
+    "verification-agent": [
+      "coding-agent",
+      "release-readiness"
     ]
+  },
+  "links": {
+    "code-review-agent>coding-agent": {
+      "kind": "on-fail",
+      "maxLoops": 3,
+      "condition": "review finds a defect"
+    },
+    "code-review-agent>release-readiness": {
+      "kind": "on-pass",
+      "condition": "no blocking findings"
+    },
+    "coding-agent>code-review-agent": {
+      "kind": "parallel",
+      "condition": "implementation checks pass"
+    },
+    "coding-agent>verification-agent": {
+      "kind": "parallel",
+      "condition": "implementation checks pass"
+    },
+    "observability-feedback>orchestrate": {
+      "kind": "feedback",
+      "condition": "evidence-backed follow-up item"
+    },
+    "verification-agent>coding-agent": {
+      "kind": "on-fail",
+      "maxLoops": 3,
+      "condition": "acceptance test fails"
+    },
+    "verification-agent>release-readiness": {
+      "kind": "on-pass",
+      "condition": "all acceptance criteria verified"
+    }
+  },
+  "handoffs": {
+    "design": [
+      "plan-approval"
+    ],
+    "release-readiness": [
+      "release-approval"
+    ]
+  },
+  "contracts": {
+    "code-review-agent": {
+      "inputs": "Diff + acceptance criteria in compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Findings: severity, file:line, evidence, fix",
+      "checks": "Correctness, security, error handling and maintainability covered",
+      "stop": "Report findings; no edits",
+      "outputWords": 200,
+      "tokenBudget": 6500
+    },
+    "coding-agent": {
+      "inputs": "Approved plan or failure evidence in compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Changed files; checks run with results; next action",
+      "checks": "Plan steps done in scope; relevant tests, lint and types pass",
+      "stop": "Out-of-scope change needed or 3 fix loops used: stop and report",
+      "outputWords": 150,
+      "tokenBudget": 6000
+    },
+    "design": {
+      "inputs": "Criteria + impact map in compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Prioritized plan; risks; test approach",
+      "checks": "Each step traces to a criterion; risks and tests listed",
+      "stop": "Stop at Human Plan Approval",
+      "outputWords": 250,
+      "tokenBudget": 5500
+    },
+    "observability-feedback": {
+      "inputs": "Permitted post-release metrics, logs and incidents",
+      "output": "Follow-up items, each with evidence",
+      "checks": "Every item cites evidence",
+      "stop": "Items handed to Router; no production mutations",
+      "outputWords": 200,
+      "tokenBudget": 5500
+    },
+    "orchestrate": {
+      "inputs": "User request + AGENTS.md",
+      "output": "SDLC stage, route target and compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "checks": "Request classified, stage named, one route chosen",
+      "stop": "Routed once; never edits code",
+      "outputWords": 120,
+      "tokenBudget": 5500
+    },
+    "release-readiness": {
+      "inputs": "Verified and reviewed change + CI results in compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Changes; check evidence; release notes; rollback plan",
+      "checks": "All checks green with linked evidence",
+      "stop": "Stop at Human Release Approval; never deploys",
+      "outputWords": 250,
+      "tokenBudget": 5500
+    },
+    "repo-navigator": {
+      "inputs": "Acceptance criteria in compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Files, symbols, callers, dependencies and tests with paths",
+      "checks": "Each criterion mapped to files and tests found by search",
+      "stop": "Impact map done; never edits",
+      "outputWords": 200,
+      "tokenBudget": 5500
+    },
+    "requirements-analyst": {
+      "inputs": "Routed compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Acceptance criteria; assumptions; blocking questions",
+      "checks": "Every criterion testable; blockers listed",
+      "stop": "Blocking questions open: stop and ask",
+      "outputWords": 200,
+      "tokenBudget": 5500
+    },
+    "verification-agent": {
+      "inputs": "Acceptance criteria + changed files in compact hand-off (goal; acceptance criteria; relevant files; decisions and risks; checks completed; next action)",
+      "output": "Criterion, test, observed result, pass/fail",
+      "checks": "Every criterion has observed evidence",
+      "stop": "Report pass/fail; no product-code edits",
+      "outputWords": 200,
+      "tokenBudget": 6000
+    }
+  },
+  "steps": {
+    "deploy-pipeline": {
+      "label": "Approved Deployment Pipeline",
+      "next": [
+        "agent:observability-feedback"
+      ],
+      "note": "Only the approved pipeline deploys; agents never deploy.",
+      "type": "pipeline",
+      "workflow": ".github/workflows/app-cd.yml"
+    },
+    "plan-approval": {
+      "approver": "Tech lead / requester",
+      "label": "Human Plan Approval",
+      "next": [
+        "agent:coding-agent"
+      ],
+      "note": "Approve the plan, scope and test approach before implementation.",
+      "type": "gate"
+    },
+    "release-approval": {
+      "approver": "Release owner",
+      "label": "Human Release Approval",
+      "next": [
+        "step:deploy-pipeline"
+      ],
+      "note": "Approve release evidence (changes, checks, notes, rollback).",
+      "type": "gate"
+    },
+    "request": {
+      "label": "Request",
+      "next": [
+        "agent:orchestrate"
+      ],
+      "note": "Request enters via Router and Intake.",
+      "type": "start"
+    }
   }
 }

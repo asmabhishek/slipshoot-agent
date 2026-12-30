@@ -5,11 +5,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+	EDIT_SCOPE_SCRIPT,
 	addDiagnostic,
 	applyRoster,
+	checkTokenBudget,
 	computeEstimates,
 	contractError,
 	extractRoster,
+	generatedSections,
 	itemRelativePath,
 	parseItemFile,
 	renderItemFile,
@@ -114,7 +117,7 @@ async function loadItems(root, kind, files) {
 }
 
 /** Validation context shared by saved items and drafts. */
-export function validationContext(agents, skills, models) {
+export function validationContext(agents, skills, models, { steps, mcpServers, mcpTools, hookScriptExists } = {}) {
 	const delegatedBy = {};
 	for (const agent of agents) {
 		for (const target of agent.fields.agents ?? []) (delegatedBy[target] ??= []).push(agent.fields.name);
@@ -125,24 +128,91 @@ export function validationContext(agents, skills, models) {
 		modelIds: models.map(model => model.id),
 		agentInvocable: Object.fromEntries(agents.map(agent => [agent.fields.name, agent.fields.modelInvocable])),
 		delegatedBy,
+		stepNames: steps ? Object.keys(steps) : undefined,
+		mcpServers,
+		mcpTools,
+		hookScriptExists,
 	};
+}
+
+/** Removes // and /* *\/ comments and trailing commas from JSONC, leaving strings intact. */
+export function stripJsonComments(text) {
+	let out = '';
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i];
+		if (char === '"') {
+			const end = /"(?:[^"\\]|\\.)*"/y;
+			end.lastIndex = i;
+			const match = end.exec(text);
+			const literal = match ? match[0] : text.slice(i);
+			out += literal;
+			i += literal.length - 1;
+		} else if (char === '/' && text[i + 1] === '/') {
+			while (i < text.length && text[i] !== '\n') i++;
+			out += '\n';
+		} else if (char === '/' && text[i + 1] === '*') {
+			const close = text.indexOf('*/', i + 2);
+			i = close === -1 ? text.length : close + 1;
+		} else {
+			out += char;
+		}
+	}
+	return out.replace(/,(\s*[}\]])/g, '$1');
+}
+
+/** MCP server names from .vscode/mcp.json ("servers" map), or [] when the file is missing or unreadable. */
+export async function readMcpServers(root) {
+	const text = await readOptional(path.join(root, '.vscode', 'mcp.json'));
+	if (text === null) return [];
+	try {
+		const data = JSON.parse(stripJsonComments(text));
+		return data && typeof data.servers === 'object' && data.servers ? Object.keys(data.servers).sort() : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Describes a workflow step for generated hand-off guidance. */
+export function stepDescriber(steps = {}) {
+	return name => (Object.hasOwn(steps, name) ? steps[name] : null);
+}
+
+/** Applies Canvas workflow data (link kinds, hand-offs, role contract) for one agent to its fields. */
+export function applyCanvasModel(fields, model, name = fields.name) {
+	const links = {};
+	for (const [id, link] of Object.entries(model?.links ?? {})) {
+		const [from, to] = id.split('>');
+		if (from === name && (fields.agents ?? []).includes(to)) links[to] = { ...link };
+	}
+	fields.links = links;
+	fields.handoffs = [...(model?.handoffs?.[name] ?? [])];
+	fields.contract = model?.contracts?.[name] ? { ...model.contracts[name] } : null;
+	return fields;
 }
 
 /**
  * Reads the whole harness and returns items with validation, the roster status and token estimates.
- * `delegations` (Canvas metadata from flow-layout.json) replaces any legacy `agents:` frontmatter as the intended delegates.
+ * The Canvas model (flow-layout.json) supplies intended delegations, which replace any legacy `agents:` frontmatter,
+ * plus link kinds, hand-offs and role contracts. `delegations` alone is still accepted.
  */
-export async function scanHarness(root, { models, delegations } = {}) {
+export async function scanHarness(root, { models, delegations, canvasModel, mcpTools: cachedMcpTools } = {}) {
+	const model = canvasModel ?? (delegations ? { delegations } : null);
 	const modelList = models ?? (await loadModels());
 	const agents = await loadItems(root, 'agent', await listAgentFiles(root));
 	const skills = await loadItems(root, 'skill', await listSkillFiles(root));
 	for (const agent of agents) {
 		agent.legacyAgents = agent.fields.agents;
-		if (delegations && Object.hasOwn(delegations, agent.fields.name)) agent.fields.agents = [...delegations[agent.fields.name]];
+		if (model?.delegations && Object.hasOwn(model.delegations, agent.fields.name)) agent.fields.agents = [...model.delegations[agent.fields.name]];
+		applyCanvasModel(agent.fields, model);
 	}
 	const agentsMdPath = path.join(root, 'AGENTS.md');
 	const agentsMd = (await readOptional(agentsMdPath)) ?? '';
-	const context = validationContext(agents, skills, modelList);
+	const mcpServers = await readMcpServers(root);
+	// Cached discovery results (per user); servers no longer in .vscode/mcp.json are dropped.
+	const mcpTools = Object.fromEntries(Object.entries(cachedMcpTools ?? {}).filter(([server]) => mcpServers.includes(server)));
+	const hookScriptExists = (await readOptional(path.join(root, ...EDIT_SCOPE_SCRIPT.split('/')))) !== null;
+	const steps = model?.steps ?? {};
+	const context = validationContext(agents, skills, modelList, { steps, mcpServers, mcpTools, hookScriptExists });
 	for (const item of [...agents, ...skills]) {
 		const twin = (item.kind === 'agent' ? agents : skills).find(other => other !== item && other.fields.name === item.fields.name);
 		item.validation = validateFields(item.kind, item.fields, {
@@ -155,18 +225,40 @@ export async function scanHarness(root, { models, delegations } = {}) {
 		});
 		if (!item.hasFrontmatter) addDiagnostic(item.validation, 'error', 'frontmatter', 'Missing YAML frontmatter.', 'Add a --- block with name and description at the top.');
 	}
+	// Generated sections go stale when the Canvas model or a delegate's description changes without re-syncing the agent.
+	const describeAgent = name => agents.find(agent => agent.fields.name === name)?.fields.description ?? '';
+	const describeStep = stepDescriber(steps);
+	for (const agent of agents) {
+		if (agent.complex || !agent.hasFrontmatter) continue;
+		let expected;
+		try {
+			expected = renderItemFile('agent', agent.fields, agent.frontmatterRaw, { describeAgent, describeStep });
+		} catch {
+			continue;
+		}
+		if (generatedSections(expected) !== generatedSections(agent.text)) {
+			addDiagnostic(agent.validation, 'warning', 'generated', 'The generated Delegation / Hand-off / Role contract section is out of date with the Canvas model.',
+				'Open the agent with "Edit as draft", review the diff and sync; the canvas regenerates the section.');
+		}
+	}
 	const catalog = { agents, skills };
 	const expectedRoster = renderRoster(catalog);
 	const currentRoster = extractRoster(agentsMd);
+	const estimates = computeEstimates(catalog, agentsMd);
+	for (const agent of agents) checkTokenBudget(agent.validation, agent.fields.contract, estimates.agents.find(entry => entry.name === agent.fields.name)?.total ?? 0);
 	return {
 		root,
 		agents,
 		skills,
 		models: modelList,
+		mcpServers,
+		mcpTools,
+		hookScriptExists,
+		steps,
 		agentsMdPath,
 		agentsMdExists: agentsMd !== '',
 		roster: { inSync: currentRoster === expectedRoster, present: currentRoster !== null, expected: expectedRoster, current: currentRoster },
-		estimates: computeEstimates(catalog, agentsMd),
+		estimates,
 	};
 }
 

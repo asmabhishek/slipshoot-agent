@@ -44,9 +44,12 @@ const actionHandlers = {
 	approve_draft: action(input => builder.approveDraft(input.draftId, { previewHash: input.previewHash })),
 	discard_draft: action(input => builder.discardDraft(input.draftId)),
 	sync_roster: action(() => builder.syncRoster()),
+	discover_mcp_tools: action(input => builder.discoverMcpTools(input)),
 	get_flow: action(() => builder.getFlow()),
 	connect_nodes: action(input => builder.connect(input)),
 	disconnect_nodes: action(input => builder.disconnect(input)),
+	upsert_step: action(input => builder.upsertStep(input)),
+	delete_step: action(input => builder.deleteStep(input)),
 };
 
 session = await joinSession({

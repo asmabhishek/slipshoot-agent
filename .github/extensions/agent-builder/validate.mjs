@@ -5,6 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { defaultRepoRoot, scanHarness, syncRoster } from './catalog.mjs';
 import { layoutPathFor, readCanvasModel } from './flow.mjs';
+import { analyzeWorkflow } from './workflow.mjs';
 
 const args = process.argv.slice(2);
 const rootIndex = args.indexOf('--root');
@@ -15,16 +16,17 @@ const layoutPath = layoutPathFor(root);
 const layoutRel = path.relative(root, layoutPath).split(path.sep).join('/');
 let errorCount = 0;
 let warningCount = 0;
-// Intended delegations are Canvas metadata (flow-layout.json); they feed the roster "Calls" column.
-let delegations = {};
+// The Canvas model (flow-layout.json) holds intended delegations, link kinds, hand-offs, role contracts and workflow steps.
+let canvasModel = { positions: {}, delegations: {}, links: {}, handoffs: {}, contracts: {}, steps: {} };
 try {
-	delegations = (await readCanvasModel(layoutPath)).delegations;
+	canvasModel = await readCanvasModel(layoutPath);
 } catch (error) {
 	errorCount++;
 	process.stdout.write(`ERROR   ${layoutRel}: ${error.message}\n`);
 }
 
-let scan = await scanHarness(root, { delegations });
+const { delegations } = canvasModel;
+let scan = await scanHarness(root, { canvasModel });
 for (const item of [...scan.agents, ...scan.skills]) {
 	for (const diagnostic of item.validation.diagnostics) {
 		if (diagnostic.severity === 'error') errorCount++;
@@ -40,10 +42,22 @@ for (const name of Object.keys(delegations)) {
 	}
 }
 
+const workflow = analyzeWorkflow({
+	agents: scan.agents.map(agent => ({ name: agent.fields.name, tools: agent.fields.tools, delegates: agent.fields.agents ?? [], links: agent.fields.links, handoffs: agent.fields.handoffs })),
+	steps: canvasModel.steps,
+});
+for (const diagnostic of workflow.diagnostics) {
+	if (diagnostic.severity === 'error') errorCount++;
+	else warningCount++;
+	const label = diagnostic.severity === 'error' ? 'ERROR  ' : 'warning';
+	process.stdout.write(`${label} ${layoutRel} (workflow${diagnostic.node ? ` ${diagnostic.node}` : ''}): ${diagnostic.message}${diagnostic.fix ? `\n        fix: ${diagnostic.fix}` : ''}\n`);
+}
+if (workflow.order.length > 0) process.stdout.write(`Workflow order: ${workflow.order.map(id => id.replace(/^(agent|step):/, '')).join(' -> ')}\n`);
+
 if (writeRoster) {
 	const changed = await syncRoster(root, scan);
 	process.stdout.write(changed ? 'Updated the AGENTS.md roster.\n' : 'AGENTS.md roster already up to date.\n');
-	scan = await scanHarness(root, { delegations });
+	scan = await scanHarness(root, { canvasModel });
 }
 if (!scan.roster.inSync) {
 	errorCount++;

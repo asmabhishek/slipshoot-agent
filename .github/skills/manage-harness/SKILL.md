@@ -59,6 +59,7 @@ metadata:
 
 - Always write `user-invocable` and `disable-model-invocation` explicitly.
 - Tool aliases: `read`, `search`, `edit`, `execute`, `agent`, `web`, `todo` (MCP tools as `server/tool` or `server/*`). The canvas maps compatible names, for example `powershell` → `execute` and the Local-only `agent/runSubagent` → `agent`. Any other name is an error.
+- MCP tool names: never invent them. In the canvas, click **Discover MCP tools** (action `discover_mcp_tools`, only when the user asks; it starts the servers in `.vscode/mcp.json`) and tick the real `server/tool` names it lists. Servers that need a `${input:…}` prompt or sign-in are reported, not started; take their names from the server's documentation.
 - Model ids: pick from [models.json](../../extensions/agent-builder/models.json) unless the user names another id.
 - AI SDLC stage ids: `plan` (Plan), `design` (Design), `build` (Build), `test` (Test & Evaluate), `deploy` (Deploy), `monitor` (Monitor & Improve). Tag at least one.
 - Agent instructions body: at most 30,000 characters. Never set both `user-invocable: false` and `disable-model-invocation: true`, because then nothing can run it.
@@ -66,10 +67,24 @@ metadata:
 - Each delegate must be an existing agent other than the agent itself. When `tools` is a list, include `agent`. To hide a specialist from the picker, set `user-invocable: false` and keep `disable-model-invocation: false` so other agents can still delegate to it.
 - A description should say what the agent or skill does, followed by "Use when ...". Copilot relies on it to pick and delegate.
 
+## Workflow (Canvas model)
+
+The canvas can also model an SDLC workflow. These items are saved in `flow-layout.json` and written to agent files only as generated guidance (between the `agent-builder` markers). Copilot does not enforce them.
+
+- **Steps**: `start` (entry point), `gate` (human approval; set an approver) and `pipeline` (the approved deployment workflow file). Use `upsert_step` / `delete_step`, or *Add step…* on the board. Connect from a step with `connect_nodes` (`step:<name>` → `agent:<name>` or `step:<name>`).
+- **Link kinds** on delegations (`connect_nodes` with `kind`): `next` (default), `parallel` (independent work only), `on-pass`, `on-fail` (set `maxLoops`, 1-10) and `feedback`. Every loop needs an `on-fail` or `feedback` link.
+- **Hand-offs**: connecting an agent to a step adds a generated *Hand-off* section to the agent body.
+- **Role contract** (`contract`: `inputs`, `output`, `outputWords`, `checks`, `stop`, `tokenBudget`): written as a generated *Role contract* section. `tokenBudget` is checked against the estimate; it is not a runtime limit.
+- **Edit scope** (`editScope`: repo-relative globs): written as a `hooks.preToolUse` entry that runs `.github/hooks/edit-scope.mjs` to deny edits outside the globs. It needs a trusted workspace with hooks enabled, and does not limit `execute`.
+- **Checks**: `validate.mjs` and the canvas *Checks* tab report workflow problems, such as a pipeline or an edit-capable agent reachable without a gate, or a loop without an exit kind. *Trace* numbers the order from the start step.
+
 ## Body
 
 - Agent: role, "read `AGENTS.md` first", how to work, expected output, boundaries. Keep shared repo rules in `AGENTS.md`, not in each agent.
 - Skill: when to use, numbered steps, expected output.
+- Replace every template placeholder (`<role>`, `TODO`, `TBD`, `...`) before approving; the canvas reports them as errors on drafts.
+- When creating through the canvas, give an explicit `name` (or let it suggest one from the description) and keep the body `# Title` in step with a rename.
+- If a draft becomes stale because the file changed on disk, review the new file; keep your draft only deliberately (`edit_item` with `rebase: true`).
 
 ## After every change
 

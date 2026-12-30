@@ -108,6 +108,9 @@ details.sec > .sec-body { padding:0 10px 10px; }
 .state.draft { color:var(--accent); border-style:dashed; }
 .state.synced { color:var(--ok); }
 .callout { border:1px dashed var(--accent); border-radius:6px; padding:6px 10px; font-size:12.5px; margin:6px 0; }
+#banner { flex:none; padding:8px 12px; border-bottom:2px solid var(--err); background:color-mix(in srgb, var(--err) 10%, var(--panel)); color:var(--ink); font-size:13px; }
+#banner.warn { border-color:var(--warn); background:color-mix(in srgb, var(--warn) 12%, var(--panel)); }
+#banner code { font-size:12px; }
 dialog#syncDialog { width:min(920px, 94vw); max-height:90vh; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--ink); padding:0; }
 dialog#syncDialog::backdrop { background:rgb(0 0 0 / .45); }
 .dlg-head { padding:10px 16px; border-bottom:1px solid var(--line); }
@@ -165,6 +168,25 @@ body.mode-flow .palette { display:block; }
 body.no-minimap #minimap { display:none; }
 #minimap .mm-agent { fill:var(--accent); opacity:.75; }
 #minimap .mm-skill { fill:var(--ok); opacity:.75; }
+#minimap .mm-step { fill:var(--warn); opacity:.75; }
+.node.kind-step { border-left-color:var(--warn); border-radius:18px; width:220px; }
+.node.kind-step.type-start { border-left-color:var(--ok); }
+.node.kind-step.type-pipeline { border-left-color:var(--muted); border-radius:4px; }
+.node .badge.gate { color:var(--warn); } .node .badge.start { color:var(--ok); } .node .badge.pipe { color:var(--muted); }
+.node .rank { display:none; position:absolute; left:-12px; top:-12px; min-width:22px; height:22px; border-radius:11px; background:var(--accent); color:#fff; font-size:12px; font-weight:700; text-align:center; line-height:22px; padding:0 4px; }
+.board.trace .node .rank { display:block; }
+.board.trace .node.off-path { opacity:.35; }
+.edge.handoff, .edge.step { stroke:var(--warn); stroke-width:2; }
+.edge.kind-parallel { stroke:#8a5cf6; }
+.edge.kind-on-pass { stroke:var(--ok); }
+.edge.kind-on-fail { stroke:var(--err); stroke-dasharray:6 4; }
+.edge.kind-feedback { stroke:var(--muted); stroke-dasharray:2 4; stroke-linecap:round; }
+.edge.changed { stroke-dasharray:10 3 2 3; }
+.edge-label.handoff, .edge-label.step { fill:var(--warn); }
+.edge-label.kind-parallel { fill:#8a5cf6; } .edge-label.kind-on-pass { fill:var(--ok); } .edge-label.kind-on-fail { fill:var(--err); } .edge-label.kind-feedback { fill:var(--muted); }
+#traceBar { display:none; padding:4px 10px; font-size:12px; border-bottom:1px solid var(--line); overflow-x:auto; white-space:nowrap; }
+body.trace-on #traceBar { display:block; }
+#traceBar .r { display:inline-block; min-width:18px; border-radius:9px; background:var(--accent); color:#fff; text-align:center; font-weight:700; margin-right:3px; }
 #minimap .mm-edge { stroke:var(--muted); stroke-width:.8; }
 #minimap .mm-view { fill:color-mix(in srgb, var(--accent) 10%, transparent); stroke:var(--ink); stroke-width:1.2; }
 </style>
@@ -185,6 +207,7 @@ body.no-minimap #minimap { display:none; }
 	<span role="status" aria-live="polite" id="status" class="hint"></span>
 	<button type="button" class="icon" data-toggle-panel="right" aria-controls="rightPanel" aria-expanded="true" style="margin-left:auto" title="Show or hide the details panel">Details ☰</button>
 </header>
+<div id="banner" role="alert" hidden></div>
 <main class="layout" id="layout">
 	<aside class="side" id="leftPanel" aria-label="Library">
 		<div class="side-head"><h2>Library</h2><button type="button" class="icon" data-toggle-panel="left" aria-controls="leftPanel" aria-expanded="true" aria-label="Collapse library panel" title="Collapse">⟨</button></div>
@@ -199,6 +222,9 @@ body.no-minimap #minimap { display:none; }
 		<form id="createForm">
 			<label for="newKind">Type</label>
 			<select id="newKind"><option value="agent">Agent</option><option value="skill">Skill</option></select>
+			<label for="newName">Name <span class="hint">optional; lowercase-with-hyphens, also the file name</span></label>
+			<input type="text" id="newName" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="suggested from the description" aria-describedby="newNameHint">
+			<span class="hint" id="newNameHint" aria-live="polite"></span>
 			<label for="newDescription">Description <span class="hint">what it does and when to use it</span></label>
 			<textarea id="newDescription" rows="4" required></textarea>
 			<div class="row" style="margin-top:6px"><button class="primary" type="submit">Create draft</button></div>
@@ -224,21 +250,34 @@ body.no-minimap #minimap { display:none; }
 				<button type="button" id="zoomReset" title="Actual size (0)">100%</button>
 				<button type="button" id="fitView" title="Fit all boxes in view (F)">Fit to screen</button>
 				<span class="sep" aria-hidden="true"></span>
-				<button type="button" id="autoLayout" title="Arrange by delegation depth; skills on the right. Saves positions.">Auto-layout</button>
+				<button type="button" id="autoLayout" title="Arrange by delegation depth, skills last, sized to fit the window. Saves positions.">Auto-layout</button>
 				<button type="button" id="toggleMinimap" aria-pressed="true">Minimap</button>
+				<span class="sep" aria-hidden="true"></span>
+				<button type="button" id="addStep" title="Add a Start step, Human approval gate or Deployment pipeline step">Add step…</button>
+				<button type="button" id="toggleTrace" aria-pressed="false" title="Number the workflow in order from the Start step and dim boxes that are not on the path">Trace</button>
 				<span class="legend">
 					<span><svg width="36" height="12" aria-hidden="true"><line x1="2" y1="6" x2="26" y2="6" class="edge subagent"/><path d="M25 1L34 6L25 11z" style="fill:var(--accent)"/></svg>delegates to · Canvas only, not enforced by Copilot</span>
+					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge subagent kind-parallel"/></svg>parallel</span>
+					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge subagent kind-on-pass"/></svg>on pass</span>
+					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge subagent kind-on-fail"/></svg>on fail (loop)</span>
+					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge subagent kind-feedback"/></svg>feedback</span>
+					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge handoff"/></svg>hand-off / step</span>
 					<span><svg width="36" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge skill"/><circle cx="30" cy="6" r="4" style="fill:var(--ok)"/></svg>loads skill · written as <code>skills:</code></span>
 					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge added" style="stroke:var(--muted)"/></svg>pending (draft)</span>
 					<span><svg width="30" height="12" aria-hidden="true"><line x1="2" y1="6" x2="28" y2="6" class="edge removed"/></svg>removing (draft)</span>
 				</span>
 			</div>
+			<div id="traceBar" aria-live="polite"></div>
 			<div id="viewport" tabindex="0" aria-label="Flow board. Drag the background or use arrow keys to pan, plus and minus to zoom, F to fit, Escape to clear the selection. Tab moves between boxes and links.">
 				<div id="board" class="board">
 					<svg id="edges" role="group" aria-label="Links" width="1" height="1">
 						<defs>
 							<marker id="arrowA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker>
 							<marker id="arrowR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--err)"/></marker>
+							<marker id="arrowW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--warn)"/></marker>
+							<marker id="arrowG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ok)"/></marker>
+							<marker id="arrowP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:#8a5cf6"/></marker>
+							<marker id="arrowM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker>
 							<marker id="dotS" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7"><circle cx="5" cy="5" r="4" style="fill:var(--ok)"/></marker>
 							<marker id="dotR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7"><circle cx="5" cy="5" r="4" style="fill:var(--err)"/></marker>
 						</defs>
@@ -249,9 +288,22 @@ body.no-minimap #minimap { display:none; }
 					<form id="dropForm" class="popover" hidden>
 						<label for="dropKind">Type</label>
 						<select id="dropKind"><option value="agent">Agent</option><option value="skill">Skill</option></select>
+						<label for="dropName">Name <span class="hint">optional; also the file name</span></label>
+						<input type="text" id="dropName" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="suggested from the description" aria-describedby="dropNameHint">
+						<span class="hint" id="dropNameHint" aria-live="polite"></span>
 						<label for="dropDescription">Description <span class="hint">what it does and when to use it</span></label>
 						<textarea id="dropDescription" rows="3" required></textarea>
 						<div class="row" style="margin-top:6px"><button class="primary" type="submit">Create draft</button><button type="button" id="dropCancel">Cancel</button></div>
+					</form>
+					<form id="stepForm" class="popover" hidden aria-label="Add workflow step">
+						<label for="stepType">Step type</label>
+						<select id="stepType"><option value="start">Start (request comes in)</option><option value="gate">Human approval gate</option><option value="pipeline">Deployment pipeline</option></select>
+						<label for="stepName">Name <span class="hint">id, lowercase-hyphens</span></label>
+						<input type="text" id="stepName" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64" placeholder="plan-approval">
+						<label for="stepLabelIn">Label <span class="hint">shown on the board</span></label>
+						<input type="text" id="stepLabelIn" maxlength="80" placeholder="Human Plan Approval">
+						<span class="hint" id="stepHint" aria-live="polite"></span>
+						<div class="row" style="margin-top:6px"><button class="primary" type="submit">Add step</button><button type="button" id="stepCancel">Cancel</button></div>
 					</form>
 				</div>
 				<svg id="minimap" role="img" aria-label="Minimap of the board. Click or drag to move the view." viewBox="0 0 180 120"></svg>
@@ -299,8 +351,47 @@ const stageLabel = id => STAGES.find(s => s.id === id)?.label ?? id;
 const say = text => { $('status').textContent = text; };
 const plural = (n, word, many = word + 's') => n + ' ' + (n === 1 ? word : many);
 
+let serverGone = false;
+let events = null;
+let healthTimer = null;
+
+function showBanner(html, cls = '') {
+	const banner = $('banner');
+	banner.className = cls;
+	banner.innerHTML = html;
+	banner.hidden = !html;
+	document.documentElement.style.setProperty('--head-h', (document.querySelector('header').offsetHeight + banner.offsetHeight) + 'px');
+}
+
+/** The page outlived its server (canvas closed, extension reloaded or restarted): stop retrying and say how to recover. */
+function markServerGone() {
+	if (serverGone) return;
+	serverGone = true;
+	events?.close();
+	clearInterval(healthTimer);
+	document.body.classList.add('server-gone');
+	showBanner('<strong>This Agent Builder page is no longer connected.</strong> Its server stopped (the canvas was closed, or the extension was reloaded or restarted). ' +
+		'Changes made here cannot be saved. Reopen the <em>Agent Builder</em> canvas from Copilot to get a fresh page; your saved drafts are kept.');
+	say('Disconnected. Reopen the Agent Builder canvas.');
+}
+
+function showCodeStale(stale) {
+	if (serverGone) return;
+	if (!stale) { if ($('banner').dataset.kind === 'stale') { $('banner').dataset.kind = ''; showBanner(''); } return; }
+	$('banner').dataset.kind = 'stale';
+	showBanner('<strong>Agent Builder code changed on disk.</strong> This canvas is still running the version that was loaded when the extension started, so new fixes and features are not active yet. ' +
+		'Reload Copilot extensions (for example ask Copilot to run <code>extensions_reload</code>), then reopen the canvas.', 'warn');
+}
+
 async function api(method, url, body) {
-	const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Builder-Token': TOKEN }, body: body === undefined ? undefined : JSON.stringify(body) });
+	if (serverGone) throw new Error('Disconnected from the Agent Builder server. Reopen the canvas.');
+	let res;
+	try {
+		res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Builder-Token': TOKEN }, body: body === undefined ? undefined : JSON.stringify(body) });
+	} catch {
+		markServerGone();
+		throw new Error('Disconnected from the Agent Builder server. Reopen the canvas.');
+	}
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error(data.error || res.statusText);
 	return data;
@@ -329,7 +420,7 @@ function applyPanels() {
 		document.querySelectorAll('[data-toggle-panel="' + side + '"]').forEach(btn => btn.setAttribute('aria-expanded', String(open)));
 		$(side + 'Resizer').setAttribute('aria-valuenow', String(prefs[side].width));
 	}
-	document.documentElement.style.setProperty('--head-h', document.querySelector('header').offsetHeight + 'px');
+	document.documentElement.style.setProperty('--head-h', (document.querySelector('header').offsetHeight + $('banner').offsetHeight) + 'px');
 	if (mode === 'flow') requestAnimationFrame(applyView);
 }
 
@@ -485,6 +576,41 @@ function checkboxes(name, options, selected, labelOf) {
 	return options.map(o => '<label><input type="checkbox" name="' + name + '" value="' + esc(o) + '"' + (selected.includes(o) ? ' checked' : '') + '> ' + esc(labelOf ? labelOf(o) : o) + '</label>').join('');
 }
 
+// An MCP tool is "server/tool" where server is configured in .vscode/mcp.json; Local-only names like agent/runSubagent are not.
+const mcpServerOf = tool => {
+	const server = String(tool).split('/')[0];
+	return String(tool).includes('/') && (state.mcpServers || []).includes(server) ? server : null;
+};
+
+/** One group per configured MCP server: server/* plus the real tool names from the last discovery. */
+function mcpToolsHtml(selected) {
+	const servers = state.mcpServers || [];
+	if (!servers.length) return '';
+	const groups = servers.map(server => {
+		const found = (state.mcpTools || {})[server];
+		const names = (found && found.status === 'ok' ? found.tools : []).map(t => server + '/' + t);
+		const extra = selected.filter(t => mcpServerOf(t) === server && t !== server + '/*' && !names.includes(t));
+		const options = [server + '/*', ...names, ...extra];
+		const status = !found ? 'not discovered yet' : found.status === 'ok' ? found.tools.length + ' tool(s), discovered ' + new Date(found.discoveredAt).toLocaleString() : found.status + ': ' + found.message;
+		const open = selected.some(t => mcpServerOf(t) === server) ? ' open' : '';
+		return '<details class="mcpServer" data-server="' + esc(server) + '"' + open + '><summary><strong>' + esc(server) + '</strong> <span class="hint">' + esc(status) + '</span></summary>' +
+			checkboxes('tool', options, selected, t => (t === server + '/*' ? t + '  (all tools of this server)' : extra.includes(t) ? t + '  (not in last discovery)' : t)) + '</details>';
+	}).join('');
+	return '<div class="mcpTools" style="margin-top:6px"><div class="row"><span>MCP tools</span><button type="button" id="discoverMcp" title="Starts each server in .vscode/mcp.json, asks it for tools/list, then stops it. Results are cached for you only.">Discover MCP tools</button></div>' + groups + '</div>';
+}
+
+async function discoverMcp() {
+	const button = $('discoverMcp');
+	if (button) { button.disabled = true; button.textContent = 'Discovering…'; }
+	try {
+		const result = await api('POST', '/api/mcp/discover', {});
+		const parts = Object.entries(result.servers).map(([name, entry]) => name + ': ' + (entry.status === 'ok' ? entry.tools.length + ' tool(s)' : entry.status));
+		return 'MCP discovery finished. ' + parts.join('; ') + '.';
+	} finally {
+		if (button) { button.disabled = false; button.textContent = 'Discover MCP tools'; }
+	}
+}
+
 const toFile = keys => '<span class="dest file" title="Written to the generated file">→ file: ' + keys.map(k => esc(k)).join(', ') + '</span>';
 const canvasOnly = (note = 'Canvas only') => '<span class="dest canvas" title="Stored in Canvas metadata (flow-layout.json), not written as frontmatter">' + esc(note) + '</span>';
 const omitted = note => '<span class="dest none">' + esc(note) + '</span>';
@@ -515,8 +641,8 @@ function renderEditor() {
 	}
 	const f = item.fields;
 	if (selection.type !== 'draft') {
-		el.innerHTML = '<div class="row"><h2 style="margin:0">' + esc(item.kind) + '</h2>' + statePill(item) + '</div>' +
-			'<p><strong>' + esc(f.name) + '</strong> <code class="hint">' + esc(item.relPath) + '</code></p><p>' + esc(f.description) + '</p>' +
+		el.innerHTML = '<div class="row"><h2 style="margin:0">' + esc(item.kind === 'agent' ? 'Agent' : 'Skill') + ': ' + esc(f.name) + '</h2>' + statePill(item) + '</div>' +
+			'<p><code class="hint">' + esc(item.relPath) + '</code></p><p>' + esc(f.description) + '</p>' +
 			diagHtml(item.validation.diagnostics || []) +
 			(item.complex ? '<p class="hint">This file has frontmatter the builder cannot rewrite safely. Edit it by hand.</p>' : '<div class="row"><button type="button" class="primary" id="editItem">Edit as draft</button><span class="hint">Edits stay in a private draft until you review the diff and sync.</span></div>') +
 			'<p class="hint">See <em>Properties</em> for where each field is written, and <em>Preview</em> for the file.</p>';
@@ -530,8 +656,13 @@ function renderEditor() {
 		return;
 	}
 	const isAgent = item.kind === 'agent';
-	const skillNames = [...new Set([...state.skills.map(s => s.fields.name), ...f.skills])];
+	const skillNames = [...new Set([...state.skills.map(s => s.fields.name), ...newDraftNames('skill', item.id), ...f.skills])];
 	let html = '<div class="row"><h2 style="margin:0">' + (item.sourcePath ? 'Editing ' + esc(item.targetPath) : 'New ' + esc(item.kind) + ' → ' + esc(item.targetPath)) + '</h2>' + statePill(item) + '</div>';
+	if (item.stale) {
+		html += '<div class="diag e" id="diag-conflict"><strong>Error:</strong> ' + esc(diagsFor(item, 'conflict')[0]?.message ?? 'The file changed on disk.') +
+			'<span class="fix">Suggested fix: check <em>Preview → Changes</em>, then keep your draft over the new file, or discard the draft and edit again.</span>' +
+			'<button type="button" id="rebaseDraft">Keep my draft over the new file</button></div>';
+	}
 	html += '<form id="draftForm" novalidate>' + fieldDiag(item, 'frontmatter');
 	html += section('basics', 'Basics', ['name', 'description'], item,
 		'<label for="fName">Name ' + toFile(['name']) + ' <span class="hint">lowercase-with-hyphens; also the file name' + (item.sourcePath ? '; fixed when editing' : '') + '</span></label>' +
@@ -543,12 +674,36 @@ function renderEditor() {
 			'<label for="fModel">Model ' + toFile(['model']) + ' <span class="hint">pick or type an id; comma-separate fallbacks; empty = default (omitted)</span></label>' +
 			'<input type="text" id="fModel" list="modelOptions" value="' + esc(f.model.join(', ')) + '" aria-describedby="diag-model">' + fieldDiag(item, 'model') +
 			'<fieldset aria-describedby="diag-tools"><legend>Tools ' + toFile(['tools']) + '</legend><label><input type="checkbox" id="fAllTools"' + (f.tools === null ? ' checked' : '') + '> All tools (omit <code>tools</code>)</label><br>' +
-			checkboxes('tool', [...new Set([...TOOLS, ...(f.tools ?? [])])], f.tools ?? []) +
-			'<p class="hint" style="margin:4px 0 0">Only ' + esc(HARNESS.label) + ' tool names are written. Compatible names are mapped (for example powershell → execute); MCP tools use server/tool.</p></fieldset>' + fieldDiag(item, 'tools'));
+			checkboxes('tool', [...new Set([...TOOLS, ...(f.tools ?? []).filter(t => !mcpServerOf(t))])], f.tools ?? []) +
+			mcpToolsHtml(f.tools ?? []) +
+			'<label for="fMoreTools">More MCP tools <span class="hint">comma-separated server/tool names</span></label><input type="text" id="fMoreTools" placeholder="server/tool">' +
+			'<p class="hint" style="margin:4px 0 0">Only ' + esc(HARNESS.label) + ' tool names are written. Compatible names are mapped (for example powershell → execute). MCP servers listed come from <code>.vscode/mcp.json</code>' + ((state.mcpServers || []).length ? '' : ' (none found)') + '; least privilege: tick only what this role needs.</p></fieldset>' + fieldDiag(item, 'tools'));
 		html += section('skills', 'Skills & delegation', ['skills', 'agents'], item,
-			'<fieldset aria-describedby="diag-skills"><legend>Skills loaded into this agent ' + toFile(['skills']) + '</legend>' + (skillNames.length ? checkboxes('skill', skillNames, f.skills) : '<span class="hint">No skills yet.</span>') + '</fieldset>' + fieldDiag(item, 'skills') +
-			'<fieldset aria-describedby="diag-agents delegationNote"><legend>Delegates to ' + canvasOnly('Canvas only · not enforced') + '</legend>' + (subagentOptions(f).length ? checkboxes('subagent', subagentOptions(f), f.agents || []) : '<span class="hint">No other agents yet.</span>') +
+			'<fieldset aria-describedby="diag-skills"><legend>Skills loaded into this agent ' + toFile(['skills']) + '</legend>' + (skillNames.length ? checkboxes('skill', skillNames, f.skills, draftLabel('skill', item.id)) : '<span class="hint">No skills yet.</span>') + '</fieldset>' + fieldDiag(item, 'skills') +
+			'<fieldset aria-describedby="diag-agents delegationNote"><legend>Delegates to ' + canvasOnly('Canvas only · not enforced') + '</legend>' + (subagentOptions(f, item.id).length ? checkboxes('subagent', subagentOptions(f, item.id), f.agents || [], draftLabel('agent', item.id)) : '<span class="hint">No other agents yet.</span>') +
 			'<p class="hint" id="delegationNote" style="margin:4px 0 0">Saved in Canvas metadata (<code>flow-layout.json</code>) and written as a <em>Delegation</em> guidance section in the instructions. ' + esc(HARNESS.label) + ' has no <code>agents:</code> field, so it cannot enforce which agents are called. Ticking one adds the <code>agent</code> tool.</p></fieldset>' + fieldDiag(item, 'agents'));
+		const stepNames = Object.keys(state.steps || {});
+		html += section('workflow', 'Workflow links & hand-offs', ['workflow'], item,
+			'<fieldset><legend>How each delegate is used ' + canvasOnly('Canvas only · generated guidance') + '</legend><div id="linkRows">' + linkRows(f.agents || [], f.links || {}) + '</div>' +
+			'<p class="hint" style="margin:4px 0 0"><strong>next</strong> = then; <strong>parallel</strong> = independent, run together; <strong>on-pass</strong> / <strong>on-fail</strong> = only after checks pass / fail (on-fail loops back with a limit); <strong>feedback</strong> = loop back with follow-ups.</p></fieldset>' +
+			'<fieldset><legend>Hands off to workflow steps ' + canvasOnly('Canvas only · generated guidance') + '</legend>' +
+			(stepNames.length ? checkboxes('handoff', [...new Set([...stepNames, ...(f.handoffs || [])])], f.handoffs || [], stepLabel) : '<span class="hint">No workflow steps yet. Add a start, human gate or pipeline step on the Flow board.</span>') +
+			'<p class="hint" style="margin:4px 0 0">At a human gate the agent stops and waits; at a pipeline it hands off and never deploys itself.</p></fieldset>' + fieldDiag(item, 'workflow'));
+		const c = f.contract || {};
+		const budgetNote = item.estimate ? 'Current estimate ≈' + item.estimate.total.toLocaleString() + ' tokens.' : '';
+		html += section('contract', 'Role contract', ['contract'], item,
+			'<p class="hint" style="margin:0 0 4px">Written as a short generated <em>Role contract</em> section. Keep each line brief: it is loaded on every run.</p>' +
+			'<label for="cInputs">Inputs ' + toFile(['body']) + '</label><input type="text" id="cInputs" maxlength="600" value="' + esc(c.inputs) + '" placeholder="Compact hand-off: goal; acceptance criteria; relevant files; …">' +
+			'<label for="cOutput">Output format ' + toFile(['body']) + '</label><input type="text" id="cOutput" maxlength="600" value="' + esc(c.output) + '">' +
+			'<label for="cOutputWords">Output word limit <span class="hint">optional</span></label><input type="number" id="cOutputWords" min="1" step="1" value="' + esc(c.outputWords ?? '') + '">' +
+			'<label for="cChecks">Done when (completion checks) ' + toFile(['body']) + '</label><input type="text" id="cChecks" maxlength="600" value="' + esc(c.checks) + '">' +
+			'<label for="cStop">Stop condition ' + toFile(['body']) + '</label><input type="text" id="cStop" maxlength="600" value="' + esc(c.stop) + '">' +
+			'<label for="cTokenBudget">Token budget ' + canvasOnly('Canvas check only') + ' <span class="hint">warns when the estimated context is higher. ' + esc(budgetNote) + '</span></label><input type="number" id="cTokenBudget" min="1" step="100" value="' + esc(c.tokenBudget ?? '') + '">' +
+			fieldDiag(item, 'contract'));
+		html += section('scope', 'Edit scope', ['editScope'], item,
+			'<label for="fEditScope">Paths the edit tool may change ' + toFile(['hooks']) + ' <span class="hint">one repo-relative glob per line, for example backend/src/**; empty = no limit</span></label>' +
+			'<textarea id="fEditScope" rows="3" aria-describedby="diag-editScope">' + esc((f.editScope || []).join('\\n')) + '</textarea>' +
+			'<p class="hint" style="margin:4px 0 0">Written as a <code>preToolUse</code> hook that runs <code>.github/hooks/edit-scope.mjs</code> and denies edits outside these paths. Needs a trusted workspace with hooks enabled; the execute tool is not covered.</p>' + fieldDiag(item, 'editScope'));
 	}
 	html += section('invocation', 'Invocation', ['invocation'], item,
 		'<fieldset aria-describedby="diag-invocation"><legend>Who can run it</legend>' +
@@ -565,12 +720,26 @@ function renderEditor() {
 	el.innerHTML = html;
 	const form = $('draftForm');
 	form.addEventListener('input', () => { if (!dirty) { dirty = true; renderInspector(); } });
+	form.addEventListener('change', event => {
+		if (event.target.name !== 'subagent' || !$('linkRows')) return;
+		const delegates = [...form.querySelectorAll('input[name="subagent"]:checked')].map(i => i.value);
+		$('linkRows').innerHTML = linkRows(delegates, readLinkRows());
+	});
 	form.addEventListener('toggle', event => {
 		const sec = event.target.dataset?.sec;
 		if (sec) { if (event.target.open) closedSections.delete(sec); else closedSections.add(sec); }
 	}, true);
 	form.addEventListener('submit', event => { event.preventDefault(); run(() => saveDraft(item).then(() => 'Draft saved privately (not synced).')); });
 	$('approve').onclick = () => reviewAndSync(item.id);
+	if ($('rebaseDraft')) $('rebaseDraft').onclick = () => run(async () => {
+		await api('POST', '/api/items/edit', { kind: item.kind, name: f.name, rebase: true });
+		return 'Kept your draft. Its diff is now against the new file on disk; review it before syncing.';
+	});
+	// Save first so the re-render that shows the discovered tools does not drop unsaved edits.
+	if ($('discoverMcp')) $('discoverMcp').onclick = () => run(async () => {
+		if (dirty) await saveDraft(item);
+		return discoverMcp();
+	});
 	$('discard').onclick = () => run(async () => {
 		await api('DELETE', '/api/drafts/' + encodeURIComponent(item.id));
 		selection = null;
@@ -584,16 +753,60 @@ function collect(item) {
 	const body = { name: $('fName').value, description: $('fDescription').value, body: $('fBody').value, userInvocable: $('fUser').checked, modelInvocable: $('fModelInv').checked, sdlc: checked('sdlc') };
 	if (item.kind === 'agent') {
 		body.model = $('fModel').value.split(',').map(s => s.trim()).filter(Boolean);
-		body.tools = $('fAllTools').checked ? null : checked('tool');
+		body.tools = $('fAllTools').checked ? null : [...new Set([...checked('tool'), ...$('fMoreTools').value.split(',').map(s => s.trim()).filter(Boolean)])];
 		body.skills = checked('skill');
 		body.agents = checked('subagent');
 		if (body.agents.length && body.tools && !body.tools.some(t => t === 'agent' || t === '*')) body.tools.push('agent');
+		body.links = readLinkRows();
+		body.handoffs = checked('handoff');
+		const num = id => ($(id).value.trim() ? Number($(id).value) : null);
+		body.contract = { inputs: $('cInputs').value, output: $('cOutput').value, outputWords: num('cOutputWords'), checks: $('cChecks').value, stop: $('cStop').value, tokenBudget: num('cTokenBudget') };
+		body.editScope = $('fEditScope').value.split(/\\r?\\n|,/).map(s => s.trim()).filter(Boolean);
 	}
 	return body;
 }
 
-function subagentOptions(f) {
-	return [...new Set([...state.agents.map(a => a.fields.name), ...(f.agents || [])])].filter(name => name !== f.name);
+const stepLabel = name => {
+	const step = (state.steps || {})[name];
+	return step ? (step.label || name) + ' (' + ({ start: 'start', gate: 'human gate', pipeline: 'pipeline' }[step.type] || step.type) + ')' : name + ' (missing step)';
+};
+
+/** One row per delegate: link kind, loop limit (on-fail) and an optional condition. */
+function linkRows(delegates, links) {
+	if (!delegates.length) return '<span class="hint">No delegates. Tick agents under Delegates to, or drag links on the Flow board.</span>';
+	const kinds = state.linkKinds || ['next', 'parallel', 'on-pass', 'on-fail', 'feedback'];
+	return '<table class="props linkrows"><thead><tr><th>Delegate</th><th>Kind</th><th>Max loops</th><th>Condition</th></tr></thead><tbody>' + delegates.map(name => {
+		const link = links[name] || { kind: 'next' };
+		return '<tr data-link="' + esc(name) + '"><td><code>' + esc(name) + '</code></td>' +
+			'<td><select aria-label="Link kind for ' + esc(name) + '" data-lk="kind">' + kinds.map(k => '<option' + (k === link.kind ? ' selected' : '') + '>' + esc(k) + '</option>').join('') + '</select></td>' +
+			'<td><input type="number" min="1" max="10" style="width:4.5em" aria-label="Max loops for ' + esc(name) + '" data-lk="maxLoops" value="' + esc(link.maxLoops ?? '') + '"></td>' +
+			'<td><input type="text" maxlength="200" aria-label="Condition for ' + esc(name) + '" data-lk="condition" value="' + esc(link.condition ?? '') + '"></td></tr>';
+	}).join('') + '</tbody></table>';
+}
+
+function readLinkRows() {
+	const out = {};
+	for (const row of document.querySelectorAll('#linkRows tr[data-link]')) {
+		const kind = row.querySelector('[data-lk="kind"]').value;
+		const loops = row.querySelector('[data-lk="maxLoops"]').value.trim();
+		const condition = row.querySelector('[data-lk="condition"]').value.trim();
+		out[row.dataset.link] = { kind, ...(kind === 'on-fail' && loops ? { maxLoops: Number(loops) } : {}), ...(condition ? { condition } : {}) };
+	}
+	return out;
+}
+
+/** Names of new (unsynced) drafts of a kind, so they can be linked before they are synced. */
+function newDraftNames(kind, exceptId) {
+	return state.drafts.filter(d => d.kind === kind && !d.sourcePath && d.id !== exceptId).map(d => d.fields.name);
+}
+
+function draftLabel(kind, exceptId) {
+	const drafts = new Set(newDraftNames(kind, exceptId));
+	return name => name + (drafts.has(name) ? ' (draft, not synced)' : '');
+}
+
+function subagentOptions(f, exceptId) {
+	return [...new Set([...state.agents.map(a => a.fields.name), ...newDraftNames('agent', exceptId), ...(f.agents || [])])].filter(name => name !== f.name);
 }
 
 async function saveDraft(item) {
@@ -601,7 +814,7 @@ async function saveDraft(item) {
 	dirty = false;
 }
 
-const FIELD_TARGET = { name: 'fName', description: 'fDescription', model: 'fModel', tools: 'fAllTools', invocation: 'fUser', body: 'fBody' };
+const FIELD_TARGET = { name: 'fName', description: 'fDescription', model: 'fModel', tools: 'fAllTools', invocation: 'fUser', body: 'fBody', workflow: 'linkRows', contract: 'cInputs', editScope: 'fEditScope' };
 function goToField(field) {
 	const t = focusTarget();
 	if (!t?.item) return;
@@ -717,11 +930,17 @@ function propsTable(item) {
 		rows.push(['Tools', f.tools === null ? 'all' : f.tools.join(', ') || 'none', f.tools === null ? omitted('omitted · all tools') : toFile(['tools'])]);
 		rows.push(['Skills', f.skills.join(', ') || '-', f.skills.length ? toFile(['skills']) : omitted('omitted')]);
 		rows.push(['Delegates to', (f.agents || []).join(', ') || '-', canvasOnly('Canvas only · not enforced') + ((f.agents || []).length ? ' <span class="hint">+ guidance in body</span>' : '')]);
+		const kinds = Object.entries(f.links || {}).map(([n, l]) => n + ' ' + l.kind + (l.maxLoops ? ' ≤' + l.maxLoops : ''));
+		if (kinds.length) rows.push(['Link kinds', kinds.join(', '), canvasOnly() + ' <span class="hint">+ guidance in body</span>']);
+		if ((f.handoffs || []).length) rows.push(['Hands off to', f.handoffs.map(stepLabel).join(', '), canvasOnly() + ' <span class="hint">+ guidance in body</span>']);
+		if (f.contract) rows.push(['Role contract', ['inputs', 'output', 'checks', 'stop'].filter(k => f.contract[k]).join(', ') + (f.contract.tokenBudget ? ' · budget ' + f.contract.tokenBudget.toLocaleString() : ''), toFile(['body']) + ' <span class="hint">generated section</span>']);
+		if ((f.editScope || []).length) rows.push(['Edit scope', f.editScope.join(', '), toFile(['hooks']) + ' <span class="hint">preToolUse hook</span>']);
 	}
 	rows.push([isAgent ? 'In agent picker' : 'In / menu', f.userInvocable ? 'yes' : 'no', toFile(['user-invocable'])]);
 	rows.push([isAgent ? 'Callable by agents' : 'Auto-load', f.modelInvocable ? 'yes' : 'no', toFile(['disable-model-invocation'])]);
 	rows.push(['AI SDLC', f.sdlc.map(stageLabel).join(', ') || 'untagged', f.sdlc.length ? toFile(['metadata.sdlc-stages']) + ' <span class="hint">ignored at runtime</span>' : omitted('omitted')]);
-	rows.push(['Board position', '', canvasOnly()]);
+	const node = state.flow?.nodes.find(n => item.targetPath && !item.sourcePath ? n.id === 'draft:' + item.id : n.id === item.kind + ':' + f.name);
+	rows.push(['Board position', node ? 'x ' + Math.round(node.x) + ', y ' + Math.round(node.y) : 'not on the board', canvasOnly()]);
 	return '<table><tr><th>Field</th><th>Value</th><th>Goes to</th></tr>' + rows.map(r => '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td><td>' + r[2] + '</td></tr>').join('') + '</table>';
 }
 
@@ -750,16 +969,26 @@ function inspectorPreview() {
 	return html;
 }
 
+function workflowChecksHtml(nodeId) {
+	const wf = state.workflow;
+	if (!wf) return '';
+	const list = wf.diagnostics.filter(d => !nodeId || d.node === nodeId || !d.node);
+	if (!list.length) return nodeId ? '' : '<h3>Workflow</h3><p style="color:var(--ok)">' + (wf.order.length ? 'Workflow checks passed.' : 'No workflow steps yet.') + '</p>';
+	return '<h3>Workflow</h3>' + diagHtml(list.map(d => ({ ...d, field: 'workflow' })));
+}
+
 function inspectorChecks() {
 	const t = focusTarget();
 	if (!t?.item) {
+		if (t?.node?.kind === 'step') return workflowChecksHtml(t.node.id) || '<p style="color:var(--ok)">No problems found for this step.</p>';
 		const all = [...state.agents, ...state.skills];
 		const rows = all.filter(i => i.validation.diagnostics.length).map(i => '<li><button type="button" data-select="' + esc(i.kind) + '" data-key="' + esc(i.fields.name) + '">' + esc(i.fields.name) + '<span class="meta">' + plural(i.validation.errors.length, 'error') + ', ' + plural(i.validation.warnings.length, 'warning') + '</span></button></li>');
-		return '<p class="hint">Checks run on every saved item and draft against the ' + esc(HARNESS.label) + ' contract.</p>' + (rows.length ? '<ul class="list">' + rows.join('') + '</ul>' : '<p style="color:var(--ok)">No problems found.</p>');
+		return '<p class="hint">Checks run on every saved item and draft against the ' + esc(HARNESS.label) + ' contract.</p>' + (rows.length ? '<ul class="list">' + rows.join('') + '</ul>' : '<p style="color:var(--ok)">No problems found.</p>') + workflowChecksHtml(null);
 	}
 	const item = t.item;
 	const list = [...(item.validation.diagnostics || [])].sort((a, b) => (a.severity === 'error' ? 0 : 1) - (b.severity === 'error' ? 0 : 1));
 	let html = list.length ? diagHtml(list, { goto: isDraftItem(item) }) : '<p style="color:var(--ok)">No problems found.</p>';
+	if (item.kind === 'agent') html += workflowChecksHtml('agent:' + item.fields.name);
 	if (!isDraftItem(item) && list.length) html += '<p class="hint">Saved files are checked as they are. Use <em>Edit as draft</em> to fix them; export problems (unsupported fields or tools) block sync until fixed.</p>';
 	if (list.some(d => d.field === 'sdlc')) {
 		html += '<div class="callout"><strong>About the AI SDLC warning.</strong> Each agent and skill should say where it fits in the AI SDLC (Plan, Design, Build, Test &amp; Evaluate, Deploy, Monitor &amp; Improve). ' +
@@ -862,12 +1091,28 @@ function openSyncDialog(draft) {
 	let html = '<p>Export target: <strong>' + esc(HARNESS.label) + '</strong>. Nothing is written until you choose <em>Write files</em>.</p>';
 	html += '<h3><code>' + esc(draft.targetPath) + '</code> <span class="dest file">' + (draft.sourcePath ? 'updated file' : 'new file') + '</span></h3>';
 	html += draft.fileState === 'unchanged' ? '<p class="hint">This file does not change.</p>' : diffHtml(draft.diff);
-	if (draft.canvasChanges) {
+	if (draft.canvasChanges?.delegations) {
 		const c = draft.canvasChanges.delegations;
 		html += '<h3>Canvas metadata <span class="dest canvas">Canvas only · not written as frontmatter</span></h3>' +
 			'<p>Delegates to: ' + nameList(c.before) + ' → ' + nameList(c.after) + '</p>' +
 			'<p class="hint">Saved in <code>.github/extensions/agent-builder/flow-layout.json</code>. The agent file gets a <em>Delegation</em> guidance section instead; ' + esc(HARNESS.label) + ' cannot enforce which agents are called.</p>';
 		if (c.legacyFrontmatter.length) html += '<p class="hint">The unsupported <code>agents:</code> frontmatter (' + nameList(c.legacyFrontmatter) + ') is removed from the file; the list is kept in Canvas metadata.</p>';
+	}
+	if (draft.canvasChanges?.position) {
+		const p = draft.canvasChanges.position;
+		const fmt = v => v ? '{ "x": ' + Math.round(v.x) + ', "y": ' + Math.round(v.y) + ' }' : null;
+		html += '<h3><code>.github/extensions/agent-builder/flow-layout.json</code> <span class="dest canvas">Canvas only · board position</span></h3>' +
+			diffHtml([...(p.before ? [{ op: '-', text: '"' + p.id + '": ' + fmt(p.before) }] : []), { op: '+', text: '"' + p.id + '": ' + fmt(p.after) }]) +
+			'<p class="hint">The box keeps its place on the board: its position moves from the draft (<code>' + esc(p.from) + '</code>) to <code>' + esc(p.id) + '</code>.' + (p.before ? ' An older saved position for this name is replaced.' : '') + '</p>';
+	}
+	const wf = draft.canvasChanges || {};
+	if (wf.links || wf.handoffs || wf.contract) {
+		const linkText = links => Object.entries(links || {}).map(([n, l]) => n + ': ' + l.kind + (l.maxLoops ? ' ≤' + l.maxLoops : '') + (l.condition ? ' when ' + l.condition : '')).join('; ') || 'all "next"';
+		html += '<h3>Workflow <span class="dest canvas">Canvas metadata + generated sections in the agent body</span></h3><ul>' +
+			(wf.links ? '<li>Link kinds: ' + esc(linkText(wf.links.before)) + ' → <strong>' + esc(linkText(wf.links.after)) + '</strong></li>' : '') +
+			(wf.handoffs ? '<li>Hands off to: ' + nameList(wf.handoffs.before.map(stepLabel)) + ' → ' + nameList(wf.handoffs.after.map(stepLabel)) + '</li>' : '') +
+			(wf.contract ? '<li>Role contract ' + (wf.contract.after ? (wf.contract.before ? 'updated' : 'added') : 'removed') + (wf.contract.after?.tokenBudget ? ' · token budget ' + wf.contract.after.tokenBudget.toLocaleString() : '') + '</li>' : '') +
+			'</ul><p class="hint">Saved in <code>flow-layout.json</code>. The agent file shows them as generated guidance (see the diff above); Copilot does not enforce link kinds or gates.</p>';
 	}
 	html += '<h3>AGENTS.md roster</h3>' + (draft.rosterDiff ? diffHtml(draft.rosterDiff) : '<p class="hint">No roster change.</p>');
 	if (draft.validation.warnings.length) html += '<h3>Warnings (sync still allowed)</h3>' + diagHtml(draft.validation.diagnostics.filter(d => d.severity !== 'error'));
@@ -937,7 +1182,9 @@ const disp = new Map();
 
 const nodeById = id => state.flow.nodes.find(n => n.id === id) ?? null;
 const nodeEl = id => $('nodeLayer').querySelector('[data-node="' + CSS.escape(id) + '"]');
-const kindLabel = kind => kind === 'agent' ? 'Agent' : 'Skill';
+const STEP_KIND_LABEL = { start: 'Start', gate: 'Human gate', pipeline: 'Pipeline' };
+const kindLabel = (kind, n) => kind === 'agent' ? 'Agent' : kind === 'skill' ? 'Skill' : (STEP_KIND_LABEL[n?.stepType] ?? 'Step');
+let traceOn = false;
 
 function setMode(next) {
 	if (next === mode) return;
@@ -1039,22 +1286,53 @@ function curve(a, b) {
 	return 'M' + a.x + ' ' + a.y + ' C' + (a.x + dx) + ' ' + a.y + ', ' + (b.x - dx) + ' ' + b.y + ', ' + b.x + ' ' + b.y;
 }
 
-/** Routes a link around boxes it would otherwise pass behind, so it never looks attached to the wrong box. */
-function route(edge, a, b) {
-	const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
-	const blockers = state.flow.nodes.filter(n => n.id !== edge.from && n.id !== edge.to).map(n => disp.get(n.id)).filter(p => p &&
-		p.x < Math.max(a.x, b.x) && p.x + NODE_W > Math.min(a.x, b.x) && p.y - 6 < hi && p.y + p.h + 6 > lo);
-	if (!blockers.length) return { d: curve(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
-	const above = Math.min(...blockers.map(p => p.y)) - GAP / 2;
-	const below = Math.max(...blockers.map(p => p.y + p.h)) + GAP / 2;
-	const y = Math.abs(above - lo) <= Math.abs(below - hi) ? above : below;
+const hitsBox = (x, y, p, m = 6) => x > p.x - m && x < p.x + NODE_W + 14 + m && y > p.y - m && y < p.y + p.h + m;
+const segHitsBox = (x1, y1, x2, y2, p) => {
+	const m = 6;
+	if (y1 === y2) return y1 > p.y - m && y1 < p.y + p.h + m && Math.max(x1, x2) > p.x - m && Math.min(x1, x2) < p.x + NODE_W + 14 + m;
+	return x1 > p.x - m && x1 < p.x + NODE_W + 14 + m && Math.max(y1, y2) > p.y - m && Math.min(y1, y2) < p.y + p.h + m;
+};
+
+/** True when the straight bezier between the ports passes behind any box other than its own two. */
+function curveBlocked(a, b, others) {
+	const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
+	const c1 = { x: a.x + dx, y: a.y }, c2 = { x: b.x - dx, y: b.y };
+	for (let t = 0.04; t < 1; t += 0.04) {
+		const u = 1 - t;
+		const x = u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x;
+		const y = u * u * u * a.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * b.y;
+		if (others.some(p => hitsBox(x, y, p))) return true;
+	}
+	return false;
+}
+
+/**
+ * Routes a link around boxes it would otherwise pass behind, so it never looks attached to the wrong box.
+ * Each blocked link gets its own clear horizontal lane; lanes already used by other links are offset.
+ */
+function route(edge, a, b, lanes) {
+	const others = state.flow.nodes.filter(n => n.id !== edge.from && n.id !== edge.to).map(n => disp.get(n.id)).filter(Boolean);
+	if (!curveBlocked(a, b, others)) return { d: curve(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
 	const x1 = a.x + 24, x2 = b.x - 24;
-	const r = 12;
-	const sy = v => (y > v ? 1 : -1);
-	const d = 'M' + a.x + ' ' + a.y + ' L' + (x1 - r) + ' ' + a.y + ' Q' + x1 + ' ' + a.y + ' ' + x1 + ' ' + (a.y + sy(a.y) * r) +
-		' L' + x1 + ' ' + (y - sy(a.y) * r) + ' Q' + x1 + ' ' + y + ' ' + (x1 + r) + ' ' + y +
-		' L' + (x2 - r) + ' ' + y + ' Q' + x2 + ' ' + y + ' ' + x2 + ' ' + (y + sy(b.y) * -r) +
-		' L' + x2 + ' ' + (b.y + sy(b.y) * r) + ' Q' + x2 + ' ' + b.y + ' ' + (x2 + r) + ' ' + b.y + ' L' + b.x + ' ' + b.y;
+	const lo = Math.min(x1, x2), hi = Math.max(x1, x2);
+	const clear = y => !others.some(p => segHitsBox(lo, y, hi, y, p) || segHitsBox(x1, a.y, x1, y, p) || segHitsBox(x2, y, x2, b.y, p));
+	const free = y => !lanes.some(l => Math.abs(l.y - y) < 8 && l.lo < hi && l.hi > lo);
+	const candidates = [];
+	for (const p of others) candidates.push(p.y - GAP / 2, p.y + p.h + GAP / 2);
+	const top = Math.min(...others.map(p => p.y), a.y, b.y) - GAP;
+	const bottom = Math.max(...others.map(p => p.y + p.h), a.y, b.y) + GAP;
+	candidates.push(top, bottom);
+	const cost = y => Math.abs(y - a.y) + Math.abs(y - b.y);
+	let y = candidates.filter(clear).sort((m, n) => cost(m) - cost(n))[0] ?? top;
+	for (let step = 0; step < 12 && !free(y); step++) y += (y <= top ? -1 : 1) * 10;
+	lanes.push({ y, lo, hi });
+	const r = 10;
+	const vs = (from, to) => (to > from ? 1 : -1);
+	const hs = x2 >= x1 ? 1 : -1;
+	const d = 'M' + a.x + ' ' + a.y + ' L' + (x1 - r) + ' ' + a.y + ' Q' + x1 + ' ' + a.y + ' ' + x1 + ' ' + (a.y + vs(a.y, y) * r) +
+		' L' + x1 + ' ' + (y - vs(a.y, y) * r) + ' Q' + x1 + ' ' + y + ' ' + (x1 + hs * r) + ' ' + y +
+		' L' + (x2 - hs * r) + ' ' + y + ' Q' + x2 + ' ' + y + ' ' + x2 + ' ' + (y + vs(y, b.y) * r) +
+		' L' + x2 + ' ' + (b.y - vs(y, b.y) * r) + ' Q' + x2 + ' ' + b.y + ' ' + (x2 + r) + ' ' + b.y + ' L' + b.x + ' ' + b.y;
 	return { d, mid: { x: (x1 + x2) / 2, y } };
 }
 
@@ -1063,28 +1341,63 @@ function anchor(id, side) {
 	return { x: p.x + (side === 'out' ? NODE_W + 10 : -8), y: p.y + p.h / 2 };
 }
 
+function kindText(edge) {
+	if (edge.type === 'handoff') return 'hands off';
+	if (edge.type === 'step') return 'then';
+	if (edge.type !== 'subagent') return 'loads skill';
+	return { next: 'delegates', parallel: 'parallel', 'on-pass': 'on pass', 'on-fail': 'on fail' + (edge.maxLoops ? ' ≤' + edge.maxLoops : ''), feedback: 'feedback' }[edge.kind || 'next'] ?? edge.kind;
+}
+
 function edgeText(edge) {
-	const base = edge.type === 'subagent' ? 'delegates · not enforced' : 'loads skill';
-	return base + (edge.state === 'added' ? ' (pending)' : edge.state === 'removed' ? ' (removing)' : '');
+	const base = edge.type === 'subagent' && (edge.kind || 'next') === 'next' ? 'delegates · not enforced' : kindText(edge);
+	return base + (edge.state === 'added' ? ' (pending)' : edge.state === 'removed' ? ' (removing)' : edge.state === 'changed' ? ' (changed)' : '');
 }
 
 function edgeLabel(edge) {
-	const verb = edge.type === 'subagent' ? 'delegates to' : 'loads skill';
-	const where = edge.type === 'subagent' ? ' (Canvas only; Copilot does not enforce it)' : ' (written as skills:)';
-	const suffix = edge.state === 'added' ? ', pending' : edge.state === 'removed' ? ', removing' : '';
-	return nodeById(edge.from).name + ' ' + verb + ' ' + nodeById(edge.to).name + where + suffix;
+	const verb = edge.type === 'subagent' ? 'delegates to' : edge.type === 'skill' ? 'loads skill' : edge.type === 'handoff' ? 'hands off to' : 'leads to';
+	const how = edge.type === 'subagent' && edge.kind && edge.kind !== 'next' ? ' (' + kindText(edge) + (edge.condition ? ' when ' + edge.condition : '') + ')' : '';
+	const where = edge.type === 'subagent' ? ' (Canvas only; Copilot does not enforce it)' : edge.type === 'skill' ? ' (written as skills:)' : ' (Canvas workflow)';
+	const suffix = edge.state === 'added' ? ', pending' : edge.state === 'removed' ? ', removing' : edge.state === 'changed' ? ', change pending' : '';
+	return nodeTitle(nodeById(edge.from)) + ' ' + verb + ' ' + nodeTitle(nodeById(edge.to)) + how + where + suffix;
+}
+
+function edgeMarker(edge) {
+	if (edge.state === 'removed') return edge.type === 'skill' ? 'dotR' : 'arrowR';
+	if (edge.type === 'skill') return 'dotS';
+	if (edge.type !== 'subagent') return 'arrowW';
+	return { parallel: 'arrowP', 'on-pass': 'arrowG', 'on-fail': 'arrowR', feedback: 'arrowM' }[edge.kind] ?? 'arrowA';
+}
+
+/** Picks a label spot that does not cover a box or another label; null when the link has no clear spot. */
+function placeLabel(text, a, b, mid, taken, src) {
+	const w = text.length * 5.6 + 8, h = 12;
+	const spots = [mid, { x: a.x + 30 + w / 2, y: mid.y }, { x: b.x - 30 - w / 2, y: mid.y }];
+	if (mid.y !== (a.y + b.y) / 2) spots.push({ x: a.x + 30 + w / 2, y: a.y }, { x: b.x - 30 - w / 2, y: b.y });
+	// Short links between adjacent boxes: put the label just above or below the gap instead of over box text.
+	if (src) spots.push({ x: mid.x, y: src.y - 2 }, { x: mid.x, y: src.y + src.h + h + 4 });
+	for (const s of spots) {
+		const r = { x: s.x - w / 2, y: s.y - 6 - h + 2, w, h };
+		const boxHit = [...disp.values()].some(p => r.x < p.x + NODE_W + 14 && r.x + r.w > p.x - 8 && r.y < p.y + p.h && r.y + r.h > p.y);
+		const labelHit = taken.some(t => r.x < t.x + t.w && r.x + r.w > t.x && r.y < t.y + t.h && r.y + r.h > t.y);
+		if (!boxHit && !labelHit) { taken.push(r); return s; }
+	}
+	return null;
 }
 
 function drawEdges() {
+	const lanes = [];
+	const labels = [];
 	$('edgeLayer').innerHTML = state.flow.edges.map(edge => {
-		const marker = edge.type === 'subagent' ? (edge.state === 'removed' ? 'arrowR' : 'arrowA') : (edge.state === 'removed' ? 'dotR' : 'dotS');
+		const marker = edgeMarker(edge);
 		const a = anchor(edge.from, 'out');
 		const b = anchor(edge.to, 'in');
-		const { d, mid } = route(edge, a, b);
+		const { d, mid } = route(edge, a, b, lanes);
+		const spot = placeLabel(edgeText(edge), a, b, mid, labels, disp.get(edge.from));
 		const sel = selEdge === edge.id ? ' sel' : '';
+		const cls = edge.type + ' ' + edge.state + (edge.type === 'subagent' && edge.kind ? ' kind-' + edge.kind : '');
 		return '<g><path class="edge-hit" data-edge="' + esc(edge.id) + '" d="' + d + '" tabindex="0" role="button" aria-label="' + esc(edgeLabel(edge) + '. Enter selects; Delete removes.') + '"><title>' + esc(edgeLabel(edge)) + '</title></path>' +
-			'<path class="edge ' + edge.type + ' ' + edge.state + sel + '" d="' + d + '" marker-end="url(#' + marker + ')"/>' +
-			'<text class="edge-label ' + edge.type + ' ' + edge.state + '" x="' + mid.x + '" y="' + (mid.y - 6) + '" text-anchor="middle" aria-hidden="true">' + esc(edgeText(edge)) + '</text></g>';
+			'<path class="edge ' + cls + sel + '" d="' + d + '" marker-end="url(#' + marker + ')"/>' +
+			(spot ? '<text class="edge-label ' + cls + '" x="' + spot.x + '" y="' + (spot.y - 6) + '" text-anchor="middle" aria-hidden="true">' + esc(edgeText(edge)) + '</text>' : '') + '</g>';
 	}).join('');
 }
 
@@ -1103,16 +1416,33 @@ function renderFlow() {
 	const active = document.activeElement;
 	const focusedNode = active?.closest?.('[data-node]')?.dataset.node;
 	const focusedEdge = active?.dataset?.edge;
+	const ranks = state.workflow?.ranks ?? {};
+	$('board').classList.toggle('trace', traceOn);
 	$('nodeLayer').innerHTML = state.flow.nodes.map(n => {
+		const rank = ranks[n.id];
+		const rankHtml = '<span class="rank" aria-hidden="true">' + (rank === undefined ? '' : rank + 1) + '</span>';
+		const traceCls = traceOn && rank === undefined ? ' off-path' : '';
+		const wfErrors = (state.workflow?.diagnostics ?? []).filter(d => d.node === n.id && d.severity === 'error').length;
+		if (n.kind === 'step') {
+			const badge = n.stepType === 'gate' ? '<span class="badge gate">human approval</span>' : n.stepType === 'start' ? '<span class="badge start">entry</span>' : '<span class="badge pipe">deploys</span>';
+			const meta = n.stepType === 'gate' ? 'Approver: ' + esc(n.approver || 'not set') : n.stepType === 'pipeline' ? 'Runs: ' + esc(n.workflow || 'not set') : esc(n.note || 'Workflow entry point');
+			return '<div class="node kind-step type-' + esc(n.stepType) + traceCls + '" data-node="' + esc(n.id) + '" tabindex="0" role="button" aria-pressed="' + (flowSel === n.id) + '"' +
+				' aria-label="' + esc(kindLabel('step', n) + ' step ' + n.label + (rank === undefined ? '' : ', order ' + (rank + 1)) + '. Enter selects; arrow keys move it.') + '" style="left:' + n.x + 'px;top:' + n.y + 'px">' + rankHtml +
+				(n.stepType === 'start' ? '' : '<span class="inport" aria-hidden="true"></span>') +
+				'<div class="k">' + kindLabel('step', n) + badge + (wfErrors ? '<span class="badge e">' + plural(wfErrors, 'error') + '</span>' : '') + '</div><div class="nm">' + esc(n.label) + '</div>' +
+				'<div class="mt">' + meta + '</div>' +
+				'<button type="button" class="port" data-port="' + esc(n.id) + '" aria-label="Connect ' + esc(n.label) + ' (use the details panel to pick a target)" title="Drag onto the next agent or step">●</button>' +
+				'</div>';
+		}
 		const f = n.fields;
 		const badges = (n.status === 'new' ? '<span class="badge p">new draft</span>' : n.status === 'edited' ? '<span class="badge p">draft</span>' : '') +
 			(n.errors ? '<span class="badge e">' + plural(n.errors, 'error') + '</span>' : '');
-		const meta = [n.kind === 'agent' ? esc(f.model[0] || 'default model') : '', n.kind === 'agent' && !f.userInvocable ? 'hidden from picker' : '', n.tokens != null ? '≈' + Number(n.tokens).toLocaleString() + ' tok (est.)' : '']
+		const meta = [n.kind === 'agent' ? esc(f.model[0] || 'default model') : '', n.kind === 'agent' && !f.userInvocable ? 'hidden from picker' : '', n.tokens != null ? '≈' + Number(n.tokens).toLocaleString() + ' tok (est.)' + (f.contract?.tokenBudget ? ' / ' + Number(f.contract.tokenBudget).toLocaleString() : '') : '']
 			.filter(Boolean).join(' · ');
 		const tags = f.sdlc.map(s => '<span class="tag">' + esc(stageLabel(s)) + '</span>').join('') || '<span class="tag">untagged</span>';
 		const status = n.status === 'saved' ? ', synced' : n.status === 'new' ? ', new draft' : ', has pending draft';
-		return '<div class="node kind-' + n.kind + ' status-' + n.status + '" data-node="' + esc(n.id) + '" tabindex="0" role="button" aria-pressed="' + (flowSel === n.id) + '"' +
-			' aria-label="' + esc(kindLabel(n.kind) + ' ' + n.name + status + '. Enter selects; arrow keys move it.') + '" style="left:' + n.x + 'px;top:' + n.y + 'px">' +
+		return '<div class="node kind-' + n.kind + ' status-' + n.status + traceCls + '" data-node="' + esc(n.id) + '" tabindex="0" role="button" aria-pressed="' + (flowSel === n.id) + '"' +
+			' aria-label="' + esc(kindLabel(n.kind) + ' ' + n.name + status + (rank === undefined ? '' : ', order ' + (rank + 1)) + '. Enter selects; arrow keys move it.') + '" style="left:' + n.x + 'px;top:' + n.y + 'px">' + rankHtml +
 			'<span class="inport" aria-hidden="true"></span>' +
 			'<div class="k">' + kindLabel(n.kind) + badges + '</div><div class="nm">' + esc(n.name) + '</div>' +
 			'<div class="mt">' + meta + '</div><div class="mt">' + tags + '</div>' +
@@ -1122,9 +1452,34 @@ function renderFlow() {
 	resolveOverlaps();
 	sizeBoard();
 	drawEdges();
+	renderTraceBar();
 	if (fitPending && $('viewport').clientWidth) { fitPending = false; fitView(); } else applyView();
 	if (focusedNode) nodeEl(focusedNode)?.focus({ preventScroll: true });
 	else if (focusedEdge) $('edgeLayer').querySelector('[data-edge="' + CSS.escape(focusedEdge) + '"]')?.focus({ preventScroll: true });
+}
+
+function nodeTitle(n) {
+	return n.kind === 'step' ? n.label : n.name;
+}
+
+/** Ordered path from the Start step; nodes with the same number can run in parallel. */
+function renderTraceBar() {
+	document.body.classList.toggle('trace-on', traceOn);
+	$('toggleTrace').setAttribute('aria-pressed', String(traceOn));
+	if (!traceOn) { $('traceBar').innerHTML = ''; return; }
+	const wf = state.workflow;
+	if (!wf || !wf.order.length) { $('traceBar').textContent = 'No workflow order yet: add a Start step and connect it to the first agent.'; return; }
+	const groups = [];
+	for (const id of wf.order) {
+		const r = wf.ranks[id];
+		(groups[r] ??= []).push(id);
+	}
+	const loops = wf.edges.filter(e => e.back).map(e => (nodeById(e.from) ? nodeTitle(nodeById(e.from)) : e.from) + ' → ' + (nodeById(e.to) ? nodeTitle(nodeById(e.to)) : e.to) + ' (' + e.kind + ')');
+	const errors = wf.diagnostics.filter(d => d.severity === 'error').length;
+	const warnings = wf.diagnostics.length - errors;
+	$('traceBar').innerHTML = '<strong>Workflow order:</strong> ' + groups.map((ids, r) => '<span class="r">' + (r + 1) + '</span>' + ids.map(id => esc(nodeById(id) ? nodeTitle(nodeById(id)) : id)).join(' ∥ ')).join(' → ') +
+		(loops.length ? ' · <strong>Loops:</strong> ' + esc(loops.join('; ')) : '') +
+		' · ' + (errors || warnings ? '<span style="color:var(--' + (errors ? 'err' : 'warn') + ')">' + plural(errors, 'workflow error') + ', ' + plural(warnings, 'warning') + ' (see Checks)</span>' : '<span style="color:var(--ok)">workflow checks passed</span>');
 }
 
 function drawMinimap() {
@@ -1160,26 +1515,77 @@ function minimapPan(event) {
 }
 
 function itemFor(n) {
+	if (n.kind === 'step') return null;
 	if (n.draftId) return state.drafts.find(d => d.id === n.draftId) ?? null;
 	return (n.kind === 'agent' ? state.agents : state.skills).find(i => i.fields.name === n.name) ?? null;
+}
+
+const LINK_KIND_HELP = {
+	next: 'Delegates in sequence (default).',
+	parallel: 'Runs alongside the other parallel links from this agent; independent work only.',
+	'on-pass': 'Runs only when this agent\\'s checks pass.',
+	'on-fail': 'Sends evidence back for a focused fix; capped by max loops.',
+	feedback: 'Post-release feedback into a new cycle (not a loop within this run).',
+};
+
+function selectedEdgeHtml(n) {
+	if (!selEdge) return '';
+	const edge = state.flow.edges.find(e => e.id === selEdge);
+	if (!edge) return '';
+	let html = '<p>Selected link: ' + esc(edgeLabel(edge)) + ' <button type="button" data-link="' + (edge.state === 'removed' ? 'connect' : 'disconnect') + '" data-from="' + esc(edge.from) + '" data-to="' + esc(edge.to) + '">' + (edge.state === 'removed' ? 'Undo remove' : 'Remove link') + '</button></p>';
+	if (edge.type === 'subagent' && edge.state !== 'removed' && n.editable) {
+		const kinds = state.linkKinds || ['next', 'parallel', 'on-pass', 'on-fail', 'feedback'];
+		html += '<fieldset><legend>Link kind ' + canvasOnly('Canvas only · generated guidance') + '</legend>' +
+			'<label for="edgeKind">Kind</label><select id="edgeKind">' + kinds.map(k => '<option value="' + esc(k) + '"' + ((edge.kind || 'next') === k ? ' selected' : '') + '>' + esc(k) + '</option>').join('') + '</select>' +
+			'<p class="hint" id="edgeKindHelp">' + esc(LINK_KIND_HELP[edge.kind || 'next'] ?? '') + '</p>' +
+			'<label for="edgeLoops">Max loops <span class="hint">on-fail only, 1-10</span></label><input type="number" id="edgeLoops" min="1" max="10" value="' + esc(edge.maxLoops ?? '') + '"' + (edge.kind === 'on-fail' ? '' : ' disabled') + '>' +
+			'<label for="edgeCondition">Condition <span class="hint">optional, for example "a check fails"</span></label><input type="text" id="edgeCondition" maxlength="200" value="' + esc(edge.condition || '') + '">' +
+			'<div class="row" style="margin-top:6px"><button type="button" id="edgeApply">Apply link kind</button></div></fieldset>';
+	}
+	return html;
+}
+
+function stepProperties(n) {
+	const out = state.flow.edges.filter(e => e.from === n.id);
+	const into = state.flow.edges.filter(e => e.to === n.id);
+	const types = state.stepTypes || ['start', 'gate', 'pipeline'];
+	let html = '<h2>' + esc(kindLabel('step', n)) + ' step ' + canvasOnly('Canvas only · flow-layout.json') + '</h2>' + selectedEdgeHtml(n) +
+		'<form id="stepEdit"><label for="seLabel">Label</label><input type="text" id="seLabel" maxlength="80" value="' + esc(n.label) + '">' +
+		'<label for="seType">Type</label><select id="seType">' + types.map(t => '<option value="' + esc(t) + '"' + (t === n.stepType ? ' selected' : '') + '>' + esc(STEP_KIND_LABEL[t] ?? t) + '</option>').join('') + '</select>' +
+		'<label for="seApprover">Approver <span class="hint">human gate: who approves</span></label><input type="text" id="seApprover" maxlength="120" value="' + esc(n.approver) + '">' +
+		'<label for="seWorkflow">Workflow file <span class="hint">pipeline: the approved deployment workflow</span></label><input type="text" id="seWorkflow" maxlength="200" value="' + esc(n.workflow) + '" placeholder=".github/workflows/app-cd.yml">' +
+		'<label for="seNote">Note <span class="hint">what is checked or released here</span></label><textarea id="seNote" rows="2" maxlength="400">' + esc(n.note) + '</textarea>' +
+		'<div class="row" style="margin-top:6px"><button type="submit" class="primary">Save step</button><button type="button" class="danger" id="seDelete">Delete step</button></div></form>' +
+		'<p class="hint">Steps have no file. They are saved straight to the Canvas model; agents that hand off to a step get a generated <em>Hand-off</em> section in their body. Copilot does not pause by itself: the gate is an instruction to stop and ask a human.</p>';
+	const row = e => '<li><span>' + (e.type === 'step' ? 'then ' : 'from ') + '<strong>' + esc(nodeTitle(nodeById(e.type === 'step' ? e.to : e.from))) + '</strong></span>' +
+		(e.type === 'step' ? '<button type="button" data-link="disconnect" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '">Remove</button>' : '') + '</li>';
+	html += '<h2>Leads to</h2><ul class="list links">' + (out.map(row).join('') || '<li class="empty">Nothing yet.</li>') + '</ul>';
+	if (n.missing && n.missing.length) html += '<div class="diag w"><strong>Warning:</strong> Not found: ' + esc(n.missing.join(', ')) + '</div>';
+	const linked = new Set(out.map(e => e.to));
+	const targets = state.flow.nodes.filter(x => x.id !== n.id && !linked.has(x.id) && (x.kind === 'step' || (x.kind === 'agent' && x.status !== 'new')));
+	if (targets.length) {
+		html += '<label for="connectTarget">Connect to</label><div class="row"><select id="connectTarget" style="flex:1">' +
+			targets.map(x => '<option value="' + esc(x.id) + '">' + (x.kind === 'agent' ? 'Agent: ' : 'Step: ') + esc(nodeTitle(x)) + '</option>').join('') +
+			'</select><button type="button" id="connectBtn">Connect</button></div>';
+	}
+	html += '<h2>Reached from</h2><ul class="list links">' + (into.map(row).join('') || '<li class="empty">Nothing links here.</li>') + '</ul>';
+	return html;
 }
 
 function flowProperties(t) {
 	const n = t?.node;
 	if (!n) {
 		const pending = state.drafts.length;
-		return '<h2>Flow board</h2><p class="hint">Drag boxes to arrange them, or use <em>Auto-layout</em>. Drag the <strong>●</strong> on an agent onto another agent to add a delegation, or onto a skill to load it. Drop <em>New agent</em> / <em>New skill</em> from the library to create one.</p>' +
-			'<p class="hint"><span class="dest canvas">Canvas only</span> Positions and delegation links are saved in <code>.github/extensions/agent-builder/flow-layout.json</code>. ' + esc(HARNESS.label) + ' cannot enforce delegation links; they are written as guidance in the agent body.</p>' +
+		return '<h2>Flow board</h2><p class="hint">Drag boxes to arrange them, or use <em>Auto-layout</em>. Drag the <strong>●</strong> on an agent onto another agent to add a delegation, onto a skill to load it, or onto a step to hand off. Select a delegation link to set its kind (parallel, on pass, on fail with max loops, feedback). Use <em>Add step…</em> for a Start step, a human approval gate or a deployment pipeline, and <em>Trace</em> to check the order.</p>' +
+			'<p class="hint"><span class="dest canvas">Canvas only</span> Positions, delegation links, link kinds and steps are saved in <code>.github/extensions/agent-builder/flow-layout.json</code>. ' + esc(HARNESS.label) + ' cannot enforce them; they are written as guidance in the agent body.</p>' +
 			'<h2>Pending drafts</h2>' + (pending ? '<ul class="list">' + state.drafts.map(d => '<li><button type="button" data-focus="' + esc(d.sourcePath ? d.kind + ':' + d.fields.name : 'draft:' + d.id) + '">' + esc(d.fields.name) + '<span class="meta">' + (d.sourcePath ? 'edit' : 'new ' + d.kind) + ' · ' + (d.validation.errors.length ? plural(d.validation.errors.length, 'error') : esc(syncState(d).text)) + '</span></button></li>').join('') + '</ul>' : '<p class="empty">No pending drafts.</p>');
 	}
+	if (n.kind === 'step') return stepProperties(n);
 	const item = t.item;
 	const out = state.flow.edges.filter(e => e.from === n.id);
 	const into = state.flow.edges.filter(e => e.to === n.id);
 	let html = '<h2>' + kindLabel(n.kind) + '</h2><p><strong>' + esc(n.name) + '</strong> ' + (item ? statePill(item) : '') + '</p>';
-	if (selEdge) {
-		const edge = state.flow.edges.find(e => e.id === selEdge);
-		if (edge) html += '<p>Selected link: ' + esc(edgeLabel(edge)) + ' <button type="button" data-link="' + (edge.state === 'removed' ? 'connect' : 'disconnect') + '" data-from="' + esc(edge.from) + '" data-to="' + esc(edge.to) + '">' + (edge.state === 'removed' ? 'Undo remove' : 'Remove link') + '</button></p>';
-	}
+	html += selectedEdgeHtml(n);
 	if (item) {
 		const count = (item.validation.diagnostics || []).length;
 		if (count) html += '<p><button type="button" data-tab-jump="checks">' + plural(item.validation.errors.length, 'error') + ', ' + plural(item.validation.warnings.length, 'warning') + ': see Checks</button></p>';
@@ -1187,21 +1593,26 @@ function flowProperties(t) {
 	if (n.kind === 'agent') {
 		const subs = out.filter(e => e.type === 'subagent');
 		const skills = out.filter(e => e.type === 'skill');
-		const row = e => '<li><span>' + (e.type === 'subagent' ? 'delegates to ' : 'loads ') + '<strong>' + esc(nodeById(e.to).name) + '</strong>' + (e.state !== 'saved' ? ' <span class="hint">(' + (e.state === 'added' ? 'pending' : 'removing') + ')</span>' : '') + '</span>' +
+		const handoffs = out.filter(e => e.type === 'handoff');
+		const verb = e => e.type === 'subagent' ? ((e.kind || 'next') === 'next' ? 'delegates to ' : kindText(e) + ' → ') : e.type === 'handoff' ? 'hands off to ' : 'loads ';
+		const row = e => '<li><span>' + esc(verb(e)) + '<strong>' + esc(nodeTitle(nodeById(e.to))) + '</strong>' + (e.state !== 'saved' ? ' <span class="hint">(' + (e.state === 'added' ? 'pending' : e.state === 'changed' ? 'kind change pending' : 'removing') + ')</span>' : '') + '</span>' +
 			(n.editable ? '<button type="button" data-link="' + (e.state === 'removed' ? 'connect' : 'disconnect') + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '">' + (e.state === 'removed' ? 'Undo' : 'Remove') + '</button>' : '') + '</li>';
 		html += '<h2>Delegates to ' + canvasOnly('Canvas only · not enforced') + '</h2><ul class="list links">' + (subs.map(row).join('') || '<li class="empty">None.</li>') + '</ul>';
+		if (subs.length) html += '<p class="hint">Select a link on the board to set its kind (parallel, on pass, on fail, feedback).</p>';
+		html += '<h2>Hands off to steps ' + canvasOnly('Canvas only · generated guidance') + '</h2><ul class="list links">' + (handoffs.map(row).join('') || '<li class="empty">None.</li>') + '</ul>';
 		html += '<h2>Skills ' + toFile(['skills']) + '</h2><ul class="list links">' + (skills.map(row).join('') || '<li class="empty">None.</li>') + '</ul>';
 		if (n.missing && n.missing.length) html += '<div class="diag w"><strong>Warning:</strong> Not found: ' + esc(n.missing.join(', ')) + '<span class="fix">Suggested fix: create it, or remove the link.</span></div>';
 		const linked = new Set(out.filter(e => e.state !== 'removed').map(e => e.to));
 		const targets = state.flow.nodes.filter(x => x.id !== n.id && !linked.has(x.id) && !(x.kind === 'agent' && x.name === n.name));
 		if (n.editable && targets.length) {
+			const kinds = state.linkKinds || ['next', 'parallel', 'on-pass', 'on-fail', 'feedback'];
 			html += '<label for="connectTarget">Connect to</label><div class="row"><select id="connectTarget" style="flex:1">' +
-				targets.map(x => '<option value="' + esc(x.id) + '">' + (x.kind === 'agent' ? 'Delegate to agent: ' : 'Load skill: ') + esc(x.name) + (x.status === 'new' ? ' (draft)' : '') + '</option>').join('') +
-				'</select><button type="button" id="connectBtn">Connect</button></div>';
+				targets.map(x => '<option value="' + esc(x.id) + '">' + (x.kind === 'agent' ? 'Delegate to agent: ' : x.kind === 'skill' ? 'Load skill: ' : 'Hand off to step: ') + esc(nodeTitle(x)) + (x.status === 'new' ? ' (draft)' : '') + '</option>').join('') +
+				'</select><select id="connectKind" aria-label="Link kind (agents only)">' + kinds.map(k => '<option value="' + esc(k) + '">' + esc(k) + '</option>').join('') + '</select><button type="button" id="connectBtn">Connect</button></div>';
 		}
 		if (!n.editable) html += '<p class="hint">This file has frontmatter the builder cannot rewrite. Edit links by hand.</p>';
 	}
-	html += '<h2>Used by</h2><ul class="list links">' + (into.map(e => '<li><span><strong>' + esc(nodeById(e.from).name) + '</strong> ' + (e.type === 'subagent' ? 'delegates to it' : 'loads it') + '</span></li>').join('') || '<li class="empty">Nothing links here.</li>') + '</ul>';
+	html += '<h2>Used by</h2><ul class="list links">' + (into.map(e => '<li><span><strong>' + esc(nodeTitle(nodeById(e.from))) + '</strong> ' + (e.type === 'subagent' ? ((e.kind || 'next') === 'next' ? 'delegates to it' : kindText(e)) : e.type === 'step' ? 'leads here' : 'loads it') + '</span></li>').join('') || '<li class="empty">Nothing links here.</li>') + '</ul>';
 	if (n.tokens != null) html += '<p class="hint">Estimated context per run: ≈' + Number(n.tokens).toLocaleString() + ' tokens (estimate; see Tokens).</p>';
 	html += '<div class="row" style="margin-top:10px"><button type="button" id="openEditor">Open in editor</button>' +
 		(n.draftId ? '<button type="button" class="primary" id="flowApprove"' + (item && item.validation.errors.length ? ' disabled title="Fix errors first"' : '') + '>Review &amp; sync…</button><button type="button" class="danger" id="flowDiscard">Discard draft</button>' : '') + '</div>';
@@ -1211,7 +1622,43 @@ function flowProperties(t) {
 function wireFlowProperties(t) {
 	const n = t?.node;
 	if (!n) return;
-	$('connectBtn')?.addEventListener('click', () => link('connect', n.id, $('connectTarget').value));
+	$('connectBtn')?.addEventListener('click', () => {
+		const to = $('connectTarget').value;
+		const kind = $('connectKind')?.value;
+		link('connect', n.id, to, to.startsWith('agent:') || to.startsWith('draft:') ? { kind } : {});
+	});
+	if ($('edgeKind')) {
+		const sync = () => { $('edgeLoops').disabled = $('edgeKind').value !== 'on-fail'; $('edgeKindHelp').textContent = LINK_KIND_HELP[$('edgeKind').value] ?? ''; };
+		$('edgeKind').addEventListener('change', sync);
+		$('edgeApply').onclick = () => {
+			const edge = state.flow.edges.find(e => e.id === selEdge);
+			if (!edge) return;
+			const kind = $('edgeKind').value;
+			const loops = Number($('edgeLoops').value);
+			const opts = { kind, condition: $('edgeCondition').value.trim() };
+			if (kind === 'on-fail' && loops) opts.maxLoops = loops;
+			const keep = edge.id;
+			link('connect', edge.from, edge.to, opts).then(() => { selEdge = keep; render(); });
+		};
+	}
+	if (n.kind === 'step') {
+		$('stepEdit').addEventListener('submit', event => {
+			event.preventDefault();
+			run(async () => {
+				await api('PUT', '/api/flow/steps', { name: n.name, type: $('seType').value, label: $('seLabel').value, approver: $('seApprover').value, workflow: $('seWorkflow').value, note: $('seNote').value });
+				return 'Step "' + ($('seLabel').value || n.name) + '" saved to the Canvas model.';
+			});
+		});
+		$('seDelete').onclick = () => {
+			if (!confirm('Delete step "' + n.label + '"?')) return;
+			run(async () => {
+				await api('DELETE', '/api/flow/steps/' + encodeURIComponent(n.name));
+				flowSel = null;
+				return 'Step "' + n.label + '" deleted.';
+			});
+		};
+		return;
+	}
 	$('openEditor').onclick = () => {
 		selection = n.draftId ? { type: 'draft', key: n.draftId } : { type: n.kind, key: n.name };
 		setMode('editor');
@@ -1225,13 +1672,14 @@ function wireFlowProperties(t) {
 	});
 }
 
-function link(action, from, to) {
+function link(action, from, to, opts = {}) {
 	return run(async () => {
-		const result = await api('POST', '/api/flow/' + action, { from, to });
+		const result = await api('POST', '/api/flow/' + action, { from, to, ...opts });
 		selEdge = null;
-		const names = nodeById(from).name + (action === 'connect' ? ' → ' : ' ⇢ ') + nodeById(to).name;
-		if (!result.pending) return 'Link change undone; ' + nodeById(from).name + ' matches its files again.';
-		const kind = result.link === 'subagent' ? ' (delegation, Canvas only)' : ' (skill)';
+		const names = nodeTitle(nodeById(from)) + (action === 'connect' ? ' → ' : ' ⇢ ') + nodeTitle(nodeById(to));
+		if (result.link === 'step') return (action === 'connect' ? 'Linked ' : 'Removed ') + names + '. Saved to the Canvas model.';
+		if (!result.pending) return 'Link change undone; ' + nodeTitle(nodeById(from)) + ' matches its files again.';
+		const kind = result.link === 'subagent' ? ' (delegation' + (result.kind && result.kind !== 'next' ? ', ' + result.kind : '') + ', Canvas only)' : result.link === 'handoff' ? ' (hand-off, Canvas only)' : ' (skill)';
 		return (action === 'connect' ? 'Linked ' : 'Removing ') + names + kind + '. Review & sync the draft to save it.';
 	});
 }
@@ -1261,48 +1709,118 @@ function savePosition(n) {
 
 function finishInteraction() {
 	interaction = null;
-	if (queuedState) { state = queuedState; queuedState = null; render(); }
+	flushQueued();
 }
 
+// A drag, or the open drop form, holds incoming state so a re-render cannot move or reset what the user is working on.
+function busy() {
+	return Boolean(interaction) || !$('dropForm').hidden || !$('stepForm').hidden;
+}
+
+function flushQueued() {
+	if (busy() || !queuedState) return;
+	state = queuedState;
+	queuedState = null;
+	render({ keepEditor: dirty });
+}
+
+function closeDropForm() {
+	$('dropForm').hidden = true;
+	flushQueued();
+	$('viewport').focus();
+}
+
+/** Delegation depth per agent; back edges of cycles are ignored so loops cannot push agents to the far right. */
+function agentDepths(agents, subs) {
+	const out = new Map(agents.map(n => [n.id, []]));
+	for (const e of subs) if (out.has(e.from) && out.has(e.to)) out.get(e.from).push(e.to);
+	const back = new Set();
+	const mark = new Map();
+	const visit = id => {
+		mark.set(id, 1);
+		for (const to of out.get(id)) {
+			if (mark.get(to) === 1) back.add(id + '>' + to);
+			else if (!mark.has(to)) visit(to);
+		}
+		mark.set(id, 2);
+	};
+	const incoming = new Set(subs.map(e => e.to));
+	for (const n of [...agents].sort((a, b) => Number(incoming.has(a.id)) - Number(incoming.has(b.id)))) if (!mark.has(n.id)) visit(n.id);
+	const depth = new Map(agents.map(n => [n.id, 0]));
+	for (let i = 0; i < agents.length; i++) {
+		let changed = false;
+		for (const [from, tos] of out) for (const to of tos) {
+			if (back.has(from + '>' + to)) continue;
+			if (depth.get(from) + 1 > depth.get(to)) { depth.set(to, depth.get(from) + 1); changed = true; }
+		}
+		if (!changed) break;
+	}
+	return depth;
+}
+
+/**
+ * Arranges agents in layers by delegation depth with skills in the last layer. Tries left-to-right columns and
+ * top-to-bottom rows with different wrap widths, and keeps the one that fits the viewport at the largest zoom.
+ */
 function autoLayout() {
 	const nodes = state.flow.nodes;
 	if (!nodes.length) return;
 	const agents = nodes.filter(n => n.kind === 'agent');
 	const skills = nodes.filter(n => n.kind === 'skill');
-	const depth = new Map(agents.map(n => [n.id, 0]));
-	const subs = state.flow.edges.filter(e => e.type === 'subagent' && e.state !== 'removed');
-	for (let i = 0; i < agents.length; i++) {
-		let changed = false;
-		for (const e of subs) {
-			const d = Math.min(agents.length, (depth.get(e.from) ?? 0) + 1);
-			if (d > (depth.get(e.to) ?? 0)) { depth.set(e.to, d); changed = true; }
+	const steps = nodes.filter(n => n.kind === 'step');
+	const subs = state.flow.edges.filter(e => e.type === 'subagent' && e.state !== 'removed' && !e.back);
+	const ranks = state.workflow?.ranks ?? {};
+	const layers = [];
+	// Workflow members follow the traced order; everything else is layered by delegation depth after them.
+	const ranked = [...agents, ...steps].filter(n => ranks[n.id] !== undefined);
+	for (const n of ranked) (layers[ranks[n.id]] ??= []).push(n);
+	const rest = agents.filter(n => ranks[n.id] === undefined);
+	const depth = agentDepths(rest, subs);
+	const offset = layers.length;
+	for (const n of rest) (layers[offset + depth.get(n.id)] ??= []).push(n);
+	const looseSteps = steps.filter(n => ranks[n.id] === undefined);
+	if (looseSteps.length) layers.push(looseSteps);
+	if (skills.length) layers.push(skills);
+	const height = n => disp.get(n.id)?.h ?? 80;
+	const vp = $('viewport');
+	const mm = document.body.classList.contains('no-minimap') ? 0 : 130;
+	const vw = Math.max(300, (vp.clientWidth || 1000) - 64), vh = Math.max(200, (vp.clientHeight || 700) - 64 - mm);
+	const live = state.flow.edges.filter(e => e.state !== 'removed');
+	const layout = (lr, limit) => {
+		const positions = {};
+		let main = 40;
+		for (const layer of layers) {
+			if (!layer) continue;
+			const bary = n => {
+				const ps = live.filter(e => e.to === n.id && positions[e.from]).map(e => (lr ? positions[e.from].y : positions[e.from].x));
+				return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : Infinity;
+			};
+			const list = [...layer].sort((a, b) => bary(a) - bary(b) || a.name.localeCompare(b.name));
+			for (let i = 0; i < list.length; i += limit) {
+				let cross = 40, line = 0;
+				for (const n of list.slice(i, i + limit)) {
+					positions[n.id] = lr ? { x: main, y: cross } : { x: cross, y: main };
+					cross += lr ? height(n) + 32 : NODE_W + 80;
+					line = Math.max(line, height(n));
+				}
+				main += lr ? NODE_W + 100 : line + 70;
+			}
 		}
-		if (!changed) break;
-	}
-	const columns = [];
-	for (const n of agents) (columns[depth.get(n.id)] ??= []).push(n);
-	const positions = {};
-	const COLW = NODE_W + 140;
-	let col = 0;
-	const place = list => {
-		let y = 40;
-		for (const n of list) { positions[n.id] = { x: 40 + col * COLW, y }; y += (disp.get(n.id)?.h ?? 80) + 32; }
-		col++;
+		let w = 0, h = 0;
+		for (const n of nodes) { w = Math.max(w, positions[n.id].x + NODE_W + 14); h = Math.max(h, positions[n.id].y + height(n)); }
+		return { positions, zoom: Math.min(1.25, vw / w, vh / h) };
 	};
-	const parentY = n => {
-		const ys = state.flow.edges.filter(e => e.to === n.id && e.state !== 'removed' && positions[e.from]).map(e => positions[e.from].y);
-		return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : Infinity;
-	};
-	for (const list of columns) {
-		if (!list) continue;
-		list.sort((a, b) => parentY(a) - parentY(b) || a.name.localeCompare(b.name));
-		place(list);
+	const widest = Math.max(...layers.filter(Boolean).map(l => l.length));
+	let best = null;
+	for (const lr of [true, false]) for (let limit = 1; limit <= widest; limit++) {
+		const candidate = layout(lr, limit);
+		if (!best || candidate.zoom > best.zoom + 0.01) best = candidate;
 	}
-	if (skills.length) place(skills.sort((a, b) => parentY(a) - parentY(b) || a.name.localeCompare(b.name)));
+	const positions = best.positions;
 	run(async () => {
 		await api('PUT', '/api/flow/positions', { positions });
 		fitPending = true;
-		return 'Arranged ' + plural(nodes.length, 'box', 'boxes') + ' by delegation depth; skills on the right. Positions saved (Canvas only).';
+		return 'Arranged ' + plural(nodes.length, 'box', 'boxes') + (Object.keys(ranks).length ? ' in workflow order' : ' by delegation depth') + ', skills last, sized to fit this window. Positions saved (Canvas only).';
 	});
 }
 
@@ -1324,7 +1842,7 @@ $('nodeLayer').addEventListener('pointerdown', event => {
 
 $('viewport').addEventListener('pointerdown', event => {
 	if (event.button !== 0 && event.button !== 1) return;
-	if (event.target.closest('[data-node], .edge-hit, #dropForm, #minimap')) return;
+	if (event.target.closest('[data-node], .edge-hit, #dropForm, #stepForm, #minimap')) return;
 	interaction = { type: 'pan', sx: event.clientX, sy: event.clientY, px: pan.x, py: pan.y, moved: false };
 	$('viewport').classList.add('panning');
 	$('viewport').setPointerCapture?.(event.pointerId);
@@ -1409,7 +1927,7 @@ document.addEventListener('pointercancel', () => {
 });
 
 $('viewport').addEventListener('wheel', event => {
-	if (event.target.closest('#dropForm')) return;
+	if (event.target.closest('#dropForm, #stepForm')) return;
 	event.preventDefault();
 	const r = $('viewport').getBoundingClientRect();
 	if (event.ctrlKey || event.metaKey) zoomAt(zoom * Math.exp(-event.deltaY * 0.0015), event.clientX - r.left, event.clientY - r.top);
@@ -1417,7 +1935,7 @@ $('viewport').addEventListener('wheel', event => {
 }, { passive: false });
 
 $('viewport').addEventListener('keydown', event => {
-	if (event.target.closest('#dropForm') || event.ctrlKey || event.metaKey || event.altKey) return;
+	if (event.target.closest('#dropForm, #stepForm') || event.ctrlKey || event.metaKey || event.altKey) return;
 	const key = event.key;
 	if (key === '+' || key === '=') { zoomBy(1.2); event.preventDefault(); return; }
 	if (key === '-' || key === '_') { zoomBy(1 / 1.2); event.preventDefault(); return; }
@@ -1518,6 +2036,8 @@ function openDropForm(kind, p) {
 	form.style.left = dropPos.x + 'px';
 	form.style.top = dropPos.y + 'px';
 	$('dropKind').value = kind;
+	$('dropName').value = '';
+	$('dropNameHint').textContent = '';
 	$('dropDescription').value = '';
 	$('dropDescription').focus({ preventScroll: true });
 }
@@ -1539,22 +2059,76 @@ $('viewport').addEventListener('drop', event => {
 	if (data === 'new:agent' || data === 'new:skill') openDropForm(data.slice(4), toBoard(event));
 });
 $('dropForm').addEventListener('pointerdown', event => event.stopPropagation());
-$('dropCancel').onclick = () => { $('dropForm').hidden = true; $('viewport').focus(); };
-$('dropForm').addEventListener('keydown', event => { if (event.key === 'Escape') { $('dropForm').hidden = true; $('viewport').focus(); } });
+$('dropCancel').onclick = () => closeDropForm();
+$('dropForm').addEventListener('keydown', event => { if (event.key === 'Escape') closeDropForm(); });
 $('dropForm').addEventListener('submit', event => {
 	event.preventDefault();
+	if (!checkNameInput('dropName', 'dropNameHint')) return;
 	run(async () => {
-		const draft = await api('POST', '/api/drafts', { kind: $('dropKind').value, description: $('dropDescription').value, position: dropPos });
+		const name = $('dropName').value.trim();
+		const draft = await api('POST', '/api/drafts', { kind: $('dropKind').value, description: $('dropDescription').value, position: dropPos, ...(name ? { name } : {}) });
 		$('dropForm').hidden = true;
 		flowSel = 'draft:' + draft.id;
-		return 'Draft "' + draft.fields.name + '" created on the board. Connect it, then review & sync.';
+		return 'Draft "' + draft.fields.name + '" created on the board' + (name ? '' : ' (name suggested from the description; rename it in the editor if needed)') + '. Connect it, then review & sync.';
 	});
 });
+/** Optional name fields: empty means "suggest from the description"; otherwise it must be a valid file name. */
+function checkNameInput(inputId, hintId) {
+	const value = $(inputId).value.trim();
+	const ok = !value || (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(value) && value.length <= 64);
+	$(hintId).textContent = ok ? '' : 'Use 1-64 lowercase letters, digits and single hyphens, for example "coding-agent".';
+	$(hintId).style.color = ok ? '' : 'var(--err)';
+	$(inputId).setAttribute('aria-invalid', String(!ok));
+	if (!ok) $(inputId).focus();
+	return ok;
+}
+$('dropName').addEventListener('input', () => { if ($('dropNameHint').textContent) checkNameInput('dropName', 'dropNameHint'); });
+$('newName').addEventListener('input', () => { if ($('newNameHint').textContent) checkNameInput('newName', 'newNameHint'); });
 $('zoomIn').onclick = () => zoomBy(1.2);
 $('zoomOut').onclick = () => zoomBy(1 / 1.2);
 $('zoomReset').onclick = () => { const vp = $('viewport'); zoomAt(1, vp.clientWidth / 2, vp.clientHeight / 2); };
 $('fitView').onclick = () => fitView();
 $('autoLayout').onclick = () => autoLayout();
+$('toggleTrace').onclick = () => { traceOn = !traceOn; renderFlow(); say(traceOn ? 'Trace on: boxes are numbered in workflow order; dimmed boxes are not reachable from the Start step.' : 'Trace off.'); };
+function closeStepForm() {
+	$('stepForm').hidden = true;
+	flushQueued();
+	$('addStep').focus();
+}
+$('addStep').onclick = () => {
+	if (mode !== 'flow') setMode('flow');
+	const form = $('stepForm');
+	form.hidden = false;
+	form.style.left = Math.max(0, Math.round((40 - pan.x) / zoom)) + 'px';
+	form.style.top = Math.max(0, Math.round((60 - pan.y) / zoom)) + 'px';
+	$('stepName').value = '';
+	$('stepLabelIn').value = '';
+	$('stepHint').textContent = '';
+	$('stepType').focus({ preventScroll: true });
+};
+$('stepForm').addEventListener('pointerdown', event => event.stopPropagation());
+$('stepCancel').onclick = () => closeStepForm();
+$('stepForm').addEventListener('keydown', event => { if (event.key === 'Escape') closeStepForm(); });
+$('stepLabelIn').addEventListener('input', () => {
+	if ($('stepName').dataset.touched) return;
+	$('stepName').value = $('stepLabelIn').value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+});
+$('stepName').addEventListener('input', () => { $('stepName').dataset.touched = '1'; });
+$('stepForm').addEventListener('submit', event => {
+	event.preventDefault();
+	const name = $('stepName').value.trim();
+	if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) { $('stepHint').textContent = 'Use lowercase letters, digits and single hyphens.'; $('stepName').focus(); return; }
+	if ((state.steps || {})[name]) { $('stepHint').textContent = 'A step with this name already exists.'; $('stepName').focus(); return; }
+	const position = { x: parseInt($('stepForm').style.left, 10) || 0, y: parseInt($('stepForm').style.top, 10) || 0 };
+	const label = $('stepLabelIn').value.trim();
+	delete $('stepName').dataset.touched;
+	$('stepForm').hidden = true;
+	run(async () => {
+		await api('PUT', '/api/flow/steps', { name, type: $('stepType').value, label: label || name, position });
+		flowSel = 'step:' + name;
+		return 'Step "' + (label || name) + '" added. Connect it with its ● port, and fill in the approver or workflow in Properties.';
+	});
+});
 $('toggleMinimap').onclick = () => {
 	const hidden = document.body.classList.toggle('no-minimap');
 	$('toggleMinimap').setAttribute('aria-pressed', String(!hidden));
@@ -1586,9 +2160,18 @@ async function run(task) {
 }
 
 async function refresh() {
-	const res = await fetch('/api/state', { cache: 'no-store' });
+	if (serverGone) return;
+	let res;
+	try {
+		res = await fetch('/api/state', { cache: 'no-store' });
+	} catch {
+		markServerGone();
+		return;
+	}
 	if (!res.ok) throw new Error('Could not load state');
 	state = await res.json();
+	showCodeStale(state.runtime?.codeStale);
+	if (busy()) { queuedState = state; return; }
 	render({ keepEditor: dirty });
 }
 
@@ -1613,26 +2196,43 @@ document.addEventListener('click', event => {
 });
 $('createForm').addEventListener('submit', event => {
 	event.preventDefault();
+	if (!checkNameInput('newName', 'newNameHint')) return;
 	run(async () => {
-		const draft = await api('POST', '/api/drafts', { kind: $('newKind').value, description: $('newDescription').value });
+		const name = $('newName').value.trim();
+		const draft = await api('POST', '/api/drafts', { kind: $('newKind').value, description: $('newDescription').value, ...(name ? { name } : {}) });
 		selection = { type: 'draft', key: draft.id };
 		dirty = false;
 		$('newDescription').value = '';
+		$('newName').value = '';
 		if (mode !== 'editor') setMode('editor');
-		return 'Draft "' + draft.fields.name + '" created. Review it, then sync.';
+		return 'Draft "' + draft.fields.name + '" created' + (name ? '' : ' (name suggested from the description; rename it in Basics if needed)') + '. Review it, then sync.';
 	});
 });
 $('syncRoster').onclick = () => openRosterDialog();
 
 applyPanels();
-const events = new EventSource('/api/events');
+events = new EventSource('/api/events');
 events.addEventListener('state', event => {
 	const next = JSON.parse(event.data);
-	if (interaction) { queuedState = next; return; }
+	showCodeStale(next.runtime?.codeStale);
+	if (busy()) { queuedState = next; return; }
 	state = next;
 	render({ keepEditor: dirty });
 });
 events.addEventListener('failure', event => say('Error: ' + JSON.parse(event.data).error));
+// EventSource retries forever on its own; check once whether the server is really gone.
+events.addEventListener('error', () => { checkHealth(); });
+async function checkHealth() {
+	if (serverGone) return;
+	try {
+		const res = await fetch('/api/health', { cache: 'no-store' });
+		const data = await res.json();
+		showCodeStale(data.codeStale);
+	} catch {
+		markServerGone();
+	}
+}
+healthTimer = setInterval(checkHealth, 15000);
 refresh().catch(error => say('Error: ' + error.message));
 </script>
 </body>

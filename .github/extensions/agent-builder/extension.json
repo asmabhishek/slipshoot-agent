@@ -9,7 +9,7 @@
 			"actions": [
 				{
 					"name": "get_catalog",
-					"description": "Returns agents, skills, drafts (with field diagnostics and fixes), models, the VS Code GitHub Copilot export profile, Canvas delegations, roster status and token estimates. Optionally filter by kind or AI SDLC stage.",
+					"description": "Returns agents, skills, drafts (with field diagnostics and fixes), models, the VS Code GitHub Copilot export profile, Canvas delegations, workflow steps and diagnostics, MCP servers and discovered MCP tools, roster status and token estimates. Optionally filter by kind or AI SDLC stage.",
 					"inputSchema": {
 						"type": "object",
 						"properties": {
@@ -33,6 +33,10 @@
 							"tools": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Agents only. Tool aliases; null means all tools." },
 							"skills": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Skill names loaded into the agent." },
 							"agents": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Intended delegates, stored as Canvas metadata and written as delegation guidance in the body. Never written as agents: frontmatter; Copilot does not enforce it." },
+							"links": { "type": "object", "description": "Agents only. Link kind per delegate: { \"<delegate>\": { \"kind\": \"next|parallel|on-pass|on-fail|feedback\", \"maxLoops\"?: 1-10 (on-fail), \"condition\"?: string } }. Canvas metadata plus generated guidance.", "additionalProperties": { "type": "object", "properties": { "kind": { "type": "string", "enum": ["next", "parallel", "on-pass", "on-fail", "feedback"] }, "maxLoops": { "type": "integer", "minimum": 1, "maximum": 10 }, "condition": { "type": "string" } }, "required": ["kind"], "additionalProperties": false } },
+							"handoffs": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Workflow step names (gates, pipelines) this agent hands off to; written as generated Hand-off guidance." },
+							"contract": { "type": ["object", "null"], "description": "Agents only. Role contract written as a generated section: inputs, output, outputWords, checks (done when), stop, tokenBudget (warns when the estimate is higher).", "properties": { "inputs": { "type": "string" }, "output": { "type": "string" }, "outputWords": { "type": "integer", "minimum": 1 }, "checks": { "type": "string" }, "stop": { "type": "string" }, "tokenBudget": { "type": "integer", "minimum": 1 } }, "additionalProperties": false },
+							"editScope": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Repo-relative globs the edit tool may change; written as a preToolUse hook running .github/hooks/edit-scope.mjs." },
 							"userInvocable": { "type": "boolean", "description": "Shown in the agent picker or / menu." },
 							"modelInvocable": { "type": "boolean", "description": "Other agents may call it / Copilot may auto-load it." },
 							"sdlc": { "type": "array", "items": { "type": "string", "enum": ["plan", "design", "build", "test", "deploy", "monitor"] } },
@@ -56,6 +60,10 @@
 							"tools": { "type": ["array", "null"], "items": { "type": "string" } },
 							"skills": { "type": "array", "items": { "type": "string" } },
 							"agents": { "type": "array", "items": { "type": "string" } },
+							"links": { "type": "object", "description": "Agents only. Link kind per delegate: { \"<delegate>\": { \"kind\": \"next|parallel|on-pass|on-fail|feedback\", \"maxLoops\"?: 1-10 (on-fail), \"condition\"?: string } }. Canvas metadata plus generated guidance.", "additionalProperties": { "type": "object", "properties": { "kind": { "type": "string", "enum": ["next", "parallel", "on-pass", "on-fail", "feedback"] }, "maxLoops": { "type": "integer", "minimum": 1, "maximum": 10 }, "condition": { "type": "string" } }, "required": ["kind"], "additionalProperties": false } },
+							"handoffs": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Workflow step names (gates, pipelines) this agent hands off to; written as generated Hand-off guidance." },
+							"contract": { "type": ["object", "null"], "description": "Agents only. Role contract written as a generated section: inputs, output, outputWords, checks (done when), stop, tokenBudget (warns when the estimate is higher).", "properties": { "inputs": { "type": "string" }, "output": { "type": "string" }, "outputWords": { "type": "integer", "minimum": 1 }, "checks": { "type": "string" }, "stop": { "type": "string" }, "tokenBudget": { "type": "integer", "minimum": 1 } }, "additionalProperties": false },
+							"editScope": { "type": "array", "items": { "type": "string" }, "description": "Agents only. Repo-relative globs the edit tool may change; written as a preToolUse hook running .github/hooks/edit-scope.mjs." },
 							"userInvocable": { "type": "boolean" },
 							"modelInvocable": { "type": "boolean" },
 							"sdlc": { "type": "array", "items": { "type": "string", "enum": ["plan", "design", "build", "test", "deploy", "monitor"] } }
@@ -66,12 +74,13 @@
 				},
 				{
 					"name": "edit_item",
-					"description": "Opens an existing agent or skill as a draft for editing.",
+					"description": "Opens an existing agent or skill as a draft for editing. An existing draft is never replaced; if its file changed on disk, pass rebase: true to keep the draft over the new file.",
 					"inputSchema": {
 						"type": "object",
 						"properties": {
 							"kind": { "type": "string", "enum": ["agent", "skill"] },
-							"name": { "type": "string" }
+							"name": { "type": "string" },
+							"rebase": { "type": "boolean", "description": "Keep the existing draft's fields over a file that changed on disk." }
 						},
 						"required": ["kind", "name"],
 						"additionalProperties": false
@@ -105,17 +114,32 @@
 					"description": "Regenerates the managed agent and skill roster section in AGENTS.md."
 				},
 				{
-					"name": "get_flow",
-					"description": "Returns the Flow board: nodes (agent:<name>, skill:<name>, draft:<id>) with positions and status, and edges (subagent or skill) marked saved, added or removed (pending approval). Subagent edges are Canvas-only (writtenToFile false): Copilot cannot enforce them."
-				},
-				{
-					"name": "connect_nodes",
-					"description": "Wires an agent to a subagent (a Canvas-only delegation plus the agent tool; not written as agents: frontmatter and not enforceable by Copilot) or to a skill (written as skills:). Changes go into a draft the user approves; nothing is written to the repo.",
+					"name": "discover_mcp_tools",
+					"description": "Starts the MCP servers in .vscode/mcp.json (stdio or Streamable HTTP; all, or the named ones), calls tools/list and caches the real server/tool names for this user so the tool picker and checks can use them. Only call this when the user asks, because it runs the configured server commands. Servers that need a ${input:…} prompt or sign-in are reported, not started.",
 					"inputSchema": {
 						"type": "object",
 						"properties": {
-							"from": { "type": "string", "description": "Source agent node id, for example agent:sales-agent-engineer or draft:<id>." },
-							"to": { "type": "string", "description": "Target node id, for example agent:requirements-steward or skill:flow-diagram." }
+							"servers": { "type": "array", "items": { "type": "string" }, "description": "Server names from .vscode/mcp.json; omit for all." },
+							"timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "description": "Per-server timeout; default 20000." }
+						},
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "get_flow",
+					"description": "Returns the Flow board: nodes (agent:<name>, skill:<name>, draft:<id>, step:<name> for start / human gate / pipeline steps) with positions and status; edges (subagent with kind next/parallel/on-pass/on-fail/feedback, skill, handoff to a step, step) marked saved, added, changed or removed; and the workflow trace order with diagnostics. Subagent, hand-off and step edges are Canvas-only (writtenToFile false): Copilot cannot enforce them."
+				},
+				{
+					"name": "connect_nodes",
+					"description": "Wires an agent to a subagent (a Canvas-only delegation with a link kind, plus the agent tool), to a skill (written as skills:) or to a workflow step (a hand-off), or a step to the agent or step that runs next. Agent changes go into a draft the user approves; step wiring is saved to the Canvas model directly. Call again with another kind to change a link.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"from": { "type": "string", "description": "Source node id, for example agent:sales-agent-engineer, draft:<id> or step:plan-approval." },
+							"to": { "type": "string", "description": "Target node id, for example agent:requirements-steward, skill:flow-diagram or step:plan-approval." },
+							"kind": { "type": "string", "enum": ["next", "parallel", "on-pass", "on-fail", "feedback"], "description": "Agent to subagent only. on-fail and feedback are loop-back links." },
+							"maxLoops": { "type": "integer", "minimum": 1, "maximum": 10, "description": "on-fail only: fix loops before stopping." },
+							"condition": { "type": "string", "description": "Optional short condition, for example \"the change touches the API\"." }
 						},
 						"required": ["from", "to"],
 						"additionalProperties": false
@@ -123,7 +147,7 @@
 				},
 				{
 					"name": "disconnect_nodes",
-					"description": "Removes a subagent or skill link from an agent's draft. A draft left with no changes is discarded.",
+					"description": "Removes a subagent, skill or hand-off link from an agent's draft (a draft left with no changes is discarded), or a step's next link from the Canvas model.",
 					"inputSchema": {
 						"type": "object",
 						"properties": {
@@ -131,6 +155,35 @@
 							"to": { "type": "string" }
 						},
 						"required": ["from", "to"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "upsert_step",
+					"description": "Creates or updates a workflow step on the Flow board: start (entry point), gate (human approval; agents stop there) or pipeline (an approved CI/CD workflow agents hand off to and never run). Saved to the Canvas model; agents get generated hand-off guidance when they are next synced.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"name": { "type": "string", "description": "lowercase-with-hyphens id, for example plan-approval." },
+							"type": { "type": "string", "enum": ["start", "gate", "pipeline"] },
+							"label": { "type": "string" },
+							"approver": { "type": "string", "description": "Gates: who approves." },
+							"workflow": { "type": "string", "description": "Pipelines: workflow file, for example .github/workflows/app-cd.yml." },
+							"note": { "type": "string" },
+							"next": { "type": "array", "items": { "type": "string" }, "description": "What runs next: agent:<name> or step:<name>." },
+							"position": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false }
+						},
+						"required": ["name"],
+						"additionalProperties": false
+					}
+				},
+				{
+					"name": "delete_step",
+					"description": "Deletes a workflow step. Fails while an agent still hands off to it.",
+					"inputSchema": {
+						"type": "object",
+						"properties": { "name": { "type": "string" } },
+						"required": ["name"],
 						"additionalProperties": false
 					}
 				}

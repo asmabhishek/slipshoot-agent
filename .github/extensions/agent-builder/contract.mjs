@@ -45,6 +45,20 @@ const TOOL_SUGGESTIONS = { create: 'edit', view: 'read', str_replace: 'edit', te
 export const DELEGATION_START = '<!-- agent-builder:delegation:start -->';
 export const DELEGATION_END = '<!-- agent-builder:delegation:end -->';
 const DELEGATION_BLOCK = /\n*<!-- agent-builder:delegation:start -->[\s\S]*?<!-- agent-builder:delegation:end -->\n*/;
+export const CONTRACT_START = '<!-- agent-builder:contract:start -->';
+export const CONTRACT_END = '<!-- agent-builder:contract:end -->';
+const CONTRACT_BLOCK = /\n*<!-- agent-builder:contract:start -->[\s\S]*?<!-- agent-builder:contract:end -->\n*/;
+const GENERATED_BLOCKS = /<!-- agent-builder:(delegation|contract):start -->[\s\S]*?<!-- agent-builder:\1:end -->/g;
+// Workflow link kinds between agents. "next" is the default and is not stored; on-fail and feedback are back edges.
+export const LINK_KINDS = ['next', 'parallel', 'on-pass', 'on-fail', 'feedback'];
+export const BACK_LINK_KINDS = ['on-fail', 'feedback'];
+export const STEP_TYPES = ['start', 'gate', 'pipeline'];
+export const MAX_LOOPS_LIMIT = 10;
+export const CONTRACT_TEXT_LIMIT = 600;
+// Agent-scoped preToolUse hook that keeps file edits inside the agent's approved scope (Copilot harness).
+export const EDIT_SCOPE_SCRIPT = '.github/hooks/edit-scope.mjs';
+export const EDIT_SCOPE_GLOB = /^[A-Za-z0-9_.*/?-]+$/;
+const EDIT_SCOPE_COMMAND = /^command: node \.github\/hooks\/edit-scope\.mjs((?: "[A-Za-z0-9_.*/?-]+")+)$/;
 export const ROSTER_START = '<!-- harness-roster:start -->';
 export const ROSTER_END = '<!-- harness-roster:end -->';
 export const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -54,7 +68,7 @@ export const CHARS_PER_TOKEN = 4;
 
 // Keys the builder owns. "agents" is listed so legacy values are dropped on export; delegations live in Canvas metadata.
 const MANAGED_KEYS = {
-	agent: ['name', 'description', 'model', 'tools', 'skills', 'agents', 'user-invocable', 'disable-model-invocation', 'metadata'],
+	agent: ['name', 'description', 'model', 'tools', 'skills', 'agents', 'user-invocable', 'disable-model-invocation', 'metadata', 'hooks'],
 	skill: ['name', 'description', 'user-invocable', 'disable-model-invocation', 'metadata'],
 };
 
@@ -165,6 +179,12 @@ export function parseFrontmatter(raw) {
 			entries.push({ key, value: null });
 			continue;
 		}
+		if (key === 'hooks') {
+			const editScope = parseEditScopeHook(block);
+			if (editScope) entries.push({ key, value: { editScope } });
+			else complex = true;
+			continue;
+		}
 		const indent = /^\s+/.exec(block[0])[0];
 		const isList = block.every(item => item.startsWith(`${indent}- `) && !/^\s/.test(item.slice(indent.length + 2)));
 		if (isList) {
@@ -217,11 +237,30 @@ function formatScalar(value) {
 	return needsQuotes(text) ? JSON.stringify(text) : text;
 }
 
+/** Recognizes only the hooks block the builder generates for an edit scope; any other hooks stay hand-edited. */
+function parseEditScopeHook(block) {
+	const lines = block.map(line => line.trim());
+	if (lines.length !== 4 || lines[0] !== 'preToolUse:' || lines[1] !== '- type: command' || lines[3] !== 'timeoutSec: 10') return null;
+	const match = EDIT_SCOPE_COMMAND.exec(lines[2]);
+	return match ? [...match[1].matchAll(/"([^"]+)"/g)].map(item => item[1]) : null;
+}
+
+function editScopeHookLines(globs) {
+	return [
+		'  preToolUse:',
+		'    - type: command',
+		`      command: node ${EDIT_SCOPE_SCRIPT}${globs.map(glob => ` "${glob}"`).join('')}`,
+		'      timeoutSec: 10',
+	];
+}
+
 export function serializeFrontmatter(entries) {
 	const lines = [];
 	for (const { key, value } of entries) {
 		if (value === undefined) continue;
-		if (Array.isArray(value)) {
+		if (key === 'hooks' && Array.isArray(value?.editScope)) {
+			lines.push(`${key}:`, ...editScopeHookLines(value.editScope));
+		} else if (Array.isArray(value)) {
 			lines.push(`${key}: [${value.map(item => JSON.stringify(String(item))).join(', ')}]`);
 		} else if (value && typeof value === 'object') {
 			lines.push(`${key}:`);
@@ -272,13 +311,19 @@ export function parseItemFile(kind, text, fallbackName) {
 		userInvocable: entryValue(entries, 'user-invocable') !== false,
 		modelInvocable: entryValue(entries, 'disable-model-invocation') !== true,
 		sdlc: metadata && typeof metadata === 'object' ? parseSdlc(metadata[SDLC_METADATA_KEY]) : [],
-		body: body.replace(/^\r?\n/, '').replace(/\r\n/g, '\n').replace(DELEGATION_BLOCK, '\n'),
+		// Canvas-model workflow data (applied by the scanner); editScope comes from the generated hooks block.
+		links: {},
+		handoffs: [],
+		contract: null,
+		editScope: entryValue(entries, 'hooks')?.editScope ?? [],
+		body: stripGenerated(body.replace(/^\r?\n/, '').replace(/\r\n/g, '\n'), '\n'),
 	};
 	if (kind === 'skill') {
 		fields.model = [];
 		fields.tools = null;
 		fields.skills = [];
 		fields.agents = [];
+		fields.editScope = [];
 	}
 	return { fields, entries, complex, hasFrontmatter, frontmatterRaw: raw, frontmatterKeys: entries.map(entry => entry.key) };
 }
@@ -304,29 +349,93 @@ function shortPurpose(description) {
 	return first.length > 140 ? `${first.slice(0, 137).trimEnd()}...` : first;
 }
 
-/** Generated body section describing intended delegates. Guidance for the model, not an enforced allowlist. */
-export function renderDelegationSection(delegates, describe = () => '') {
-	if (delegates.length === 0) return '';
-	return [
-		DELEGATION_START,
-		'## Delegation',
-		'',
-		'When a task needs one of these specialists, you can delegate it with the `agent` tool. This list is guidance, not a restriction: Copilot does not enforce which agents you may call.',
-		'',
-		...delegates.map(name => {
-			const purpose = shortPurpose(describe(name) ?? '');
-			return `- \`${name}\`${purpose ? `: ${purpose}` : ''}`;
-		}),
-		DELEGATION_END,
-	].join('\n');
+function stripGenerated(body, replacement) {
+	return body.replace(CONTRACT_BLOCK, replacement).replace(DELEGATION_BLOCK, replacement);
+}
+
+/** Returns the generated sections of a file, normalized, to detect sections that are out of date with the Canvas model. */
+export function generatedSections(text) {
+	return [...String(text).replace(/\r\n/g, '\n').matchAll(GENERATED_BLOCKS)].map(match => match[0]).join('\n');
+}
+
+function linkNote(link, parallelPeers) {
+	const notes = [];
+	if (link?.kind === 'parallel') notes.push(parallelPeers.length ? `run in parallel with ${parallelPeers.map(name => `\`${name}\``).join(', ')}` : 'can run in parallel');
+	if (link?.kind === 'on-pass') notes.push('only when your checks pass');
+	if (link?.kind === 'on-fail') notes.push(`only when your checks fail: send the evidence back${link.maxLoops ? `; at most ${link.maxLoops} fix loop${link.maxLoops === 1 ? '' : 's'}, then stop and report` : ''}`);
+	if (link?.kind === 'feedback') notes.push('feedback: send evidence-backed follow-up items');
+	if (link?.condition) notes.push(`when ${link.condition.replace(/\s+/g, ' ').trim()}`);
+	return notes.length ? ` (${notes.join('; ')})` : '';
+}
+
+function handoffLine(name, step) {
+	if (!step) return `- Hand off to the workflow step **${name}**.`;
+	const label = step.label || name;
+	const after = (step.next ?? []).map(ref => `\`${ref.replace(/^(agent|step):/, '')}\``);
+	const then = after.length ? ` After approval the flow continues with ${after.join(', ')}.` : '';
+	if (step.type === 'gate') {
+		return `- Stop at the human approval gate **${label}**${step.approver ? ` (approver: ${step.approver})` : ''}. Do not continue past it yourself.${then}`;
+	}
+	if (step.type === 'pipeline') {
+		return `- Hand off to the pipeline **${label}**${step.workflow ? ` (\`${step.workflow}\`)` : ''}. Do not deploy or run it yourself.`;
+	}
+	return `- Hand off to the workflow step **${label}**.`;
+}
+
+/**
+ * Generated body section describing intended delegates and hand-offs. Guidance for the model, not an enforced allowlist.
+ * With default ("next") links and no hand-offs the output matches the original delegation section exactly.
+ * @param {string[]} delegates
+ * @param {(name: string) => string} describe
+ * @param {{ links?: Record<string, {kind: string, maxLoops?: number, condition?: string}>, handoffs?: string[], describeStep?: (name: string) => object|null }} workflow
+ */
+export function renderDelegationSection(delegates, describe = () => '', { links = {}, handoffs = [], describeStep = () => null } = {}) {
+	if (delegates.length === 0 && handoffs.length === 0) return '';
+	const parallel = delegates.filter(name => links[name]?.kind === 'parallel');
+	const lines = [DELEGATION_START];
+	if (delegates.length > 0) {
+		lines.push(
+			'## Delegation',
+			'',
+			'When a task needs one of these specialists, you can delegate it with the `agent` tool. This list is guidance, not a restriction: Copilot does not enforce which agents you may call.',
+			'',
+			...delegates.map(name => {
+				const purpose = shortPurpose(describe(name) ?? '');
+				return `- \`${name}\`${purpose ? `: ${purpose}` : ''}${linkNote(links[name], parallel.filter(peer => peer !== name))}`;
+			}),
+		);
+	}
+	if (handoffs.length > 0) {
+		if (delegates.length > 0) lines.push('');
+		lines.push('## Hand-off', '', ...handoffs.map(name => handoffLine(name, describeStep(name))));
+	}
+	lines.push(DELEGATION_END);
+	return lines.join('\n');
+}
+
+/** Generated "Role contract" section from Canvas contract fields. Empty when no contract text is set. */
+export function renderContractSection(contract) {
+	if (!contract) return '';
+	const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+	const output = clean(contract.output);
+	const sentence = text => text && !/[.!?]$/.test(text) ? `${text}.` : text;
+	const outputText = [contract.outputWords ? sentence(output) : output, contract.outputWords ? `Keep it under ${contract.outputWords} words.` : ''].filter(Boolean).join(' ');
+	const rows = [
+		['Inputs', clean(contract.inputs)],
+		['Output', outputText],
+		['Done when', clean(contract.checks)],
+		['Stop', clean(contract.stop)],
+	].filter(([, value]) => value);
+	if (rows.length === 0) return '';
+	return [CONTRACT_START, '## Role contract', '', ...rows.map(([label, value]) => `- **${label}:** ${value}`), CONTRACT_END].join('\n');
 }
 
 /**
  * Builds file text from fields for the Copilot harness. Keeps supported unknown keys (and their order) from the
  * original frontmatter, drops keys the harness does not accept, and never writes `agents:`.
- * @param {{ describeAgent?: (name: string) => string }} options
+ * @param {{ describeAgent?: (name: string) => string, describeStep?: (name: string) => object|null }} options
  */
-export function renderItemFile(kind, fields, originalRaw = '', { describeAgent } = {}) {
+export function renderItemFile(kind, fields, originalRaw = '', { describeAgent, describeStep } = {}) {
 	const { entries: original, complex } = parseFrontmatter(originalRaw);
 	if (complex) {
 		throw contractError(
@@ -342,6 +451,7 @@ export function renderItemFile(kind, fields, originalRaw = '', { describeAgent }
 		if (fields.model.length > 0) values.set('model', fields.model.length === 1 ? fields.model[0] : fields.model);
 		if (fields.tools !== null) values.set('tools', normalizeTools(fields.tools));
 		if (fields.skills.length > 0) values.set('skills', fields.skills);
+		if ((fields.editScope ?? []).length > 0) values.set('hooks', { editScope: fields.editScope });
 	}
 	values.set('user-invocable', Boolean(fields.userInvocable));
 	values.set('disable-model-invocation', !fields.modelInvocable);
@@ -366,9 +476,12 @@ export function renderItemFile(kind, fields, originalRaw = '', { describeAgent }
 	for (const key of MANAGED_KEYS[kind]) {
 		if (values.has(key) && !written.has(key)) output.push({ key, value: values.get(key) });
 	}
-	const delegation = kind === 'agent' ? renderDelegationSection(fields.agents ?? [], describeAgent) : '';
-	const ownBody = fields.body.replace(/\r\n/g, '\n').replace(DELEGATION_BLOCK, '\n').replace(/^\n+/, '').replace(/\s*$/, '');
-	const body = `${[ownBody, delegation].filter(Boolean).join('\n\n')}\n`;
+	const delegation = kind === 'agent'
+		? renderDelegationSection(fields.agents ?? [], describeAgent, { links: fields.links ?? {}, handoffs: fields.handoffs ?? [], describeStep })
+		: '';
+	const contract = kind === 'agent' ? renderContractSection(fields.contract) : '';
+	const ownBody = stripGenerated(fields.body.replace(/\r\n/g, '\n'), '\n').replace(/^\n+/, '').replace(/\s*$/, '');
+	const body = `${[ownBody, contract, delegation].filter(Boolean).join('\n\n')}\n`;
 	return `---\n${serializeFrontmatter(output)}\n---\n\n${body}`;
 }
 
@@ -380,14 +493,40 @@ export function itemRelativePath(kind, name) {
 
 const STOP_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'for', 'to', 'of', 'in', 'on', 'with', 'that', 'this', 'it', 'is', 'are', 'be', 'agent', 'skill', 'which', 'who', 'will', 'should', 'can', 'me', 'my', 'our', 'we', 'i']);
 
-export function suggestName(description) {
+// Words that end the leading noun phrase ("Coding agent that ...", "Python conventions for ...").
+const PHRASE_BREAKS = new Set(['that', 'which', 'who', 'for', 'to', 'of', 'in', 'on', 'with', 'when', 'and', 'or', 'is', 'are', 'will', 'should', 'can', 'used', 'use', 'by']);
+// Generic words dropped from skill names, so "Python coding conventions" becomes "python".
+const SKILL_FILLER = new Set(['skill', 'coding', 'conventions', 'convention', 'guidelines', 'guideline', 'guide', 'rules', 'checklist', 'standards', 'instructions', 'playbook', 'best', 'practices']);
+
+/**
+ * Suggests a file name from a description. Uses the leading noun phrase when it is short
+ * ("Coding agent that ..." -> "coding-agent"; a skill drops generic words such as "conventions").
+ */
+export function suggestName(description, kind = 'agent') {
 	const words = String(description)
 		.toLowerCase()
-		.replace(/[^a-z0-9\s-]/g, ' ')
+		.replace(/[^a-z0-9\s-]/g, ' , ')
 		.split(/[\s-]+/)
-		.filter(word => word && !STOP_WORDS.has(word));
-	const name = words.slice(0, 3).join('-').slice(0, 64).replace(/-+$/, '');
+		.filter(Boolean);
+	const lead = [];
+	for (const word of words) {
+		if (word === ',' || PHRASE_BREAKS.has(word)) break;
+		if (!['a', 'an', 'the'].includes(word)) lead.push(word);
+	}
+	const phrase = kind === 'skill' ? lead.filter(word => !SKILL_FILLER.has(word)) : lead;
+	if (phrase.length > 0 && lead.length <= 4) return phrase.join('-').slice(0, 64).replace(/-+$/, '');
+	const fallback = words.filter(word => word !== ',' && !STOP_WORDS.has(word) && !(kind === 'skill' && SKILL_FILLER.has(word)));
+	const name = fallback.slice(0, 3).join('-').slice(0, 64).replace(/-+$/, '');
 	return name || 'new-item';
+}
+
+/** Updates the generated title line ("You are the **X**" / "# X") when a draft is renamed. */
+export function retitleBody(kind, body, oldName, newName) {
+	if (!oldName || oldName === newName) return body;
+	const from = titleCase(oldName);
+	const to = titleCase(newName) || 'New Item';
+	if (kind === 'agent') return body.replace(`You are the **${from}**`, `You are the **${to}**`);
+	return body.replace(new RegExp(`^# ${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'), `# ${to}`);
 }
 
 function titleCase(name) {
@@ -449,6 +588,22 @@ export function defaultBody(kind, name, description) {
 	].join('\n');
 }
 
+// Template lines from defaultBody that must be replaced before a file is worth writing.
+const PLACEHOLDER_LINES = [
+	'Describe what this agent owns.',
+	'Describe what this skill does and when to use it.',
+	'- Describe the trigger for this skill.',
+	'1. First step.',
+	'2. Second step.',
+	'- What the skill returns.',
+];
+
+/** Returns the template placeholder lines still present in a body. */
+export function findPlaceholders(body) {
+	const lines = new Set(String(body).replace(/\r\n/g, '\n').split('\n').map(line => line.trim()));
+	return PLACEHOLDER_LINES.filter(line => lines.has(line));
+}
+
 // ---------- Validation ----------
 
 /** Adds a diagnostic and keeps the flat errors/warnings lists in step. */
@@ -464,7 +619,8 @@ const WHEN_CUE = /\bwhen|\buse (it )?(for|to|after|before|during)\b|\bwhenever\b
  * @param {'agent'|'skill'} kind
  * @param {object} fields
  * @param {{ skillNames?: string[], agentNames?: string[], modelIds?: string[], fileBaseName?: string, complex?: boolean,
- *   frontmatterKeys?: string[], duplicateOf?: string, delegatedBy?: string[], agentInvocable?: Record<string, boolean>, exporting?: boolean }} context
+ *   frontmatterKeys?: string[], duplicateOf?: string, delegatedBy?: string[], agentInvocable?: Record<string, boolean>, exporting?: boolean,
+ *   draftSkillNames?: string[], draftAgentNames?: string[] }} context
  */
 export function validateFields(kind, fields, context = {}) {
 	const result = { errors: [], warnings: [], diagnostics: [] };
@@ -485,6 +641,10 @@ export function validateFields(kind, fields, context = {}) {
 		error('description', `Skill description must be at most ${SKILL_DESCRIPTION_LIMIT} characters.`, 'Shorten it; move detail into the instructions.');
 	}
 	if (!fields.body.trim()) error('body', 'Instructions (body) are required.', 'Describe the role, steps and expected output.');
+	const placeholders = findPlaceholders(fields.body);
+	if (placeholders.length > 0) {
+		exportProblem('body', `Instructions still contain template placeholder text: ${placeholders.map(line => `"${line}"`).join(', ')}.`, 'Replace each placeholder line with real instructions for this item.');
+	}
 	if (kind === 'agent' && fields.body.length > AGENT_BODY_LIMIT) {
 		error('body', `Agent instructions must be at most ${AGENT_BODY_LIMIT} characters (GitHub limit).`, 'Move shared rules into AGENTS.md or a skill.');
 	}
@@ -512,14 +672,21 @@ export function validateFields(kind, fields, context = {}) {
 		warn('frontmatter', `\`${key}\` ${reason ?? `is not supported by the ${COPILOT_HARNESS.label} export.`}`, fix);
 	}
 	if (kind === 'agent') {
+		// A reference to an unsynced draft is not "missing": it only needs syncing.
+		const splitMissing = (names, known, drafts = []) => {
+			const absent = names.filter(name => !known.includes(name));
+			return { drafts: absent.filter(name => drafts.includes(name)), missing: absent.filter(name => !drafts.includes(name)) };
+		};
 		if (context.skillNames) {
-			const missing = fields.skills.filter(skill => !context.skillNames.includes(skill));
+			const { drafts, missing } = splitMissing(fields.skills, context.skillNames, context.draftSkillNames);
+			if (drafts.length > 0) warn('skills', `Skill(s) ${drafts.join(', ')} are drafts and not synced yet, so their SKILL.md does not exist.`, `Review & sync the ${drafts.join(', ')} draft(s) too.`);
 			if (missing.length > 0) warn('skills', `Skill(s) not found in .github/skills: ${missing.join(', ')}.`, 'Create the skill, or untick it.');
 		}
 		const delegates = fields.agents ?? [];
 		if (delegates.includes(fields.name)) error('agents', 'An agent cannot list itself as a subagent.', 'Remove it from "Delegates to".');
 		if (context.agentNames) {
-			const missing = delegates.filter(agent => !context.agentNames.includes(agent));
+			const { drafts, missing } = splitMissing(delegates, context.agentNames, context.draftAgentNames);
+			if (drafts.length > 0) warn('agents', `Delegate agent(s) ${drafts.join(', ')} are drafts and not synced yet.`, `Review & sync the ${drafts.join(', ')} draft(s) too.`);
 			if (missing.length > 0) warn('agents', `Delegate agent(s) not found in .github/agents: ${missing.join(', ')}.`, 'Create the agent, or remove the link.');
 		}
 		const blocked = delegates.filter(agent => context.agentInvocable?.[agent] === false);
@@ -542,8 +709,76 @@ export function validateFields(kind, fields, context = {}) {
 				exportProblem('tools', `Tool "${tool}" is not a ${COPILOT_HARNESS.label} tool name.`, suggestion ? `Use "${suggestion}" instead.` : `Use one of: ${TOOL_ALIASES.join(', ')}, or an MCP tool as server/tool.`);
 			}
 		}
+		validateWorkflowFields(fields, context, { error, warn, exportProblem });
 	}
 	return result;
+}
+
+/** Checks Canvas workflow fields (link kinds, hand-offs, role contract) and the edit scope of one agent. */
+function validateWorkflowFields(fields, context, { error, warn, exportProblem }) {
+	const delegates = fields.agents ?? [];
+	const links = fields.links ?? {};
+	for (const [name, link] of Object.entries(links)) {
+		if (!delegates.includes(name)) warn('workflow', `Link settings for "${name}" are ignored: it is not a delegate.`, 'Connect the agent first, or clear its link settings.');
+		if (!LINK_KINDS.includes(link?.kind)) error('workflow', `Unknown link kind "${link?.kind}" for ${name}. Use: ${LINK_KINDS.join(', ')}.`, 'Pick a link kind from the list.');
+		if (link?.kind === 'on-fail' && !link.maxLoops) warn('workflow', `The on-fail link to ${name} has no loop limit, so a failing fix loop could repeat forever.`, `Set "Max loops" (1-${MAX_LOOPS_LIMIT}) for this link.`);
+		if (link?.maxLoops !== undefined && (!Number.isInteger(link.maxLoops) || link.maxLoops < 1 || link.maxLoops > MAX_LOOPS_LIMIT)) {
+			error('workflow', `Max loops for ${name} must be a whole number from 1 to ${MAX_LOOPS_LIMIT}.`, 'Fix the loop limit.');
+		}
+		if (link?.maxLoops !== undefined && link.kind !== 'on-fail') warn('workflow', `Max loops for ${name} only applies to on-fail links.`, 'Clear it, or make the link on-fail.');
+	}
+	const parallel = delegates.filter(name => links[name]?.kind === 'parallel');
+	if (parallel.length === 1) warn('workflow', `Only ${parallel[0]} is marked parallel; parallel work needs at least two independent delegates.`, 'Mark a second independent delegate parallel, or use "next".');
+	for (const step of fields.handoffs ?? []) {
+		if (context.stepNames && !context.stepNames.includes(step)) error('workflow', `Hand-off to unknown workflow step "${step}".`, 'Create the step on the flow board, or remove the hand-off.');
+	}
+	const contract = fields.contract;
+	if (contract) {
+		for (const key of ['outputWords', 'tokenBudget']) {
+			if (contract[key] !== undefined && (!Number.isInteger(contract[key]) || contract[key] < 1)) error('contract', `${key === 'outputWords' ? 'Output word limit' : 'Token budget'} must be a positive whole number.`, 'Fix the number or clear it.');
+		}
+		for (const key of ['inputs', 'output', 'checks', 'stop']) {
+			if (String(contract[key] ?? '').length > CONTRACT_TEXT_LIMIT) warn('contract', `Role contract "${key}" is longer than ${CONTRACT_TEXT_LIMIT} characters; it is loaded on every run.`, 'Keep each contract line short.');
+		}
+	}
+	const scope = fields.editScope ?? [];
+	for (const glob of scope) {
+		if (!EDIT_SCOPE_GLOB.test(glob) || glob.split('/').includes('..') || glob.startsWith('/')) {
+			error('editScope', `Edit scope "${glob}" is not a repository-relative glob (letters, digits, _ . - / * ? only).`, 'Use paths such as "backend/src/**" or "portal/app/*.tsx".');
+		}
+	}
+	if (scope.length > 0) {
+		const tools = fields.tools === null ? null : normalizeTools(fields.tools).map(tool => tool.toLowerCase());
+		if (tools && !tools.includes('edit') && !tools.includes('*')) warn('editScope', 'Edit scope has no effect: this agent has no edit tool.', 'Tick the edit tool, or clear the edit scope.');
+		if (tools === null || tools.includes('execute') || tools.includes('*')) {
+			warn('editScope', 'The execute tool can change files outside the edit scope; the hook only checks edit tools.', 'Untick execute if the agent does not need a terminal, and keep reviewing diffs.');
+		}
+		if (context.hookScriptExists === false) exportProblem('editScope', `Edit scope needs ${EDIT_SCOPE_SCRIPT}, which is missing.`, 'Restore the hook script from the repository.');
+	}
+	if (context.mcpServers) {
+		for (const tool of fields.tools ?? []) {
+			const server = tool.includes('/') ? tool.split('/')[0] : null;
+			if (!server || COPILOT_HARNESS.localOnlyTools[tool.toLowerCase()]) continue;
+			if (!context.mcpServers.includes(server)) {
+				warn('tools', `MCP server "${server}" (tool ${tool}) is not in .vscode/mcp.json.`, 'Add the server to .vscode/mcp.json, check it is configured for your user, or remove the tool.');
+				continue;
+			}
+			const discovered = context.mcpTools?.[server];
+			const toolName = tool.slice(server.length + 1);
+			if (discovered?.status === 'ok' && toolName !== '*' && !discovered.tools.includes(toolName)) {
+				warn('tools', `MCP server "${server}" did not list a tool named "${toolName}" when discovered (${discovered.discoveredAt}).`,
+					`Pick a discovered ${server}/… tool, use ${server}/*, or run "Discover MCP tools" again if the server changed.`);
+			}
+		}
+	}
+}
+
+/** Warns when an agent's estimated context exceeds its role-contract token budget. */
+export function checkTokenBudget(validation, contract, tokens) {
+	if (contract?.tokenBudget && tokens > contract.tokenBudget) {
+		addDiagnostic(validation, 'warning', 'contract', `Estimated context ≈${tokens.toLocaleString('en-US')} tokens is over this agent's budget of ${contract.tokenBudget.toLocaleString('en-US')}.`,
+			'Shorten the instructions, drop unneeded skills, or move shared rules into AGENTS.md.');
+	}
 }
 
 // ---------- Diff ----------
