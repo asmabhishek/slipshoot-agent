@@ -1,0 +1,59 @@
+{
+  "requirementsFile": "specs/AI_Sales_Agent_Requirements.md",
+  "openQuestionsFile": "specs/Open_Questions.md",
+  "storiesFile": "specs/Foundation_Stories.md",
+  "tasksDir": ".github/tasks",
+  "changesDir": "specs/changes",
+  "historyDir": "specs/history",
+  "idPrefixes": { "requirement": ["FR-", "NFR-"], "question": "OQ-", "story": "FND-" },
+  "tags": {
+    "type": ["foundational", "feature", "validation", "non-functional", "change"],
+    "area": ["config", "infra", "secrets", "data", "api", "ui", "integration", "security", "observability", "ai", "messaging", "workflow"],
+    "stack": ["python", "fastapi", "postgres", "sqlite", "redis", "nextjs", "typescript", "bicep", "azure-openai", "azure-container-apps", "whatsapp-cloud-api"]
+  },
+  "lanes": ["foundational", "feature", "validation", "non-functional", "change"],
+  "openQuestionStatuses": ["Open"],
+  "blockingByDefault": true,
+  "stackSkills": { "python": "python", "fastapi": "python", "typescript": "typescript", "nextjs": "typescript" },
+  "readyRule": "no blocking open questions and no error gaps",
+  "layoutFile": ".github/extensions/requirement-flow/requirements-layout.json",
+  "backfill": {
+    "default": { "type": "feature", "area": [] },
+    "byPrefix": {
+      "FR-CAP-": { "type": "foundational", "area": ["integration", "data"] },
+      "FR-ID-": { "type": "foundational", "area": ["data"] },
+      "FR-CON-": { "type": "foundational", "area": ["data", "security"] },
+      "FR-CH-": { "type": "feature", "area": ["integration", "messaging"] },
+      "FR-AGT-": { "type": "feature", "area": ["ai", "messaging"] },
+      "FR-KB-": { "type": "feature", "area": ["ai", "data"] },
+      "FR-QUAL-": { "type": "feature", "area": ["ai"] },
+      "FR-SCORE-": { "type": "feature", "area": ["ai"] },
+      "FR-BOOK-": { "type": "feature", "area": ["integration"] },
+      "FR-FU-": { "type": "feature", "area": ["messaging", "workflow"] },
+      "FR-QT-": { "type": "feature", "area": ["messaging", "workflow"] },
+      "FR-HAND-": { "type": "feature", "area": ["workflow", "ui"] },
+      "FR-INT-": { "type": "feature", "area": ["integration"] },
+      "FR-RPT-": { "type": "feature", "area": ["ui", "observability"] },
+      "FR-ADM-": { "type": "feature", "area": ["config", "ui"] },
+      "FR-LEAD-": { "type": "feature", "area": ["data", "ui"] },
+      "NFR-": { "type": "non-functional", "area": [] }
+    },
+    "byId": {
+      "NFR-1": { "area": ["data", "infra"] },
+      "NFR-2": { "area": ["api", "integration"] },
+      "NFR-3": { "area": ["infra", "integration"] },
+      "NFR-4": { "area": ["infra"] },
+      "NFR-5": { "area": ["infra"] },
+      "NFR-6": { "area": ["infra"] },
+      "NFR-7": { "area": ["security", "secrets"] },
+      "NFR-8": { "area": ["security", "data"] },
+      "NFR-9": { "area": ["data"] },
+      "NFR-10": { "area": ["observability"] },
+      "NFR-11": { "area": ["ui", "messaging"] },
+      "NFR-12": { "area": ["observability", "ai"] },
+      "NFR-13": { "area": ["ai"] },
+      "NFR-14": { "area": ["config"] },
+      "NFR-15": { "area": ["ui"] }
+    }
+  }
+}
